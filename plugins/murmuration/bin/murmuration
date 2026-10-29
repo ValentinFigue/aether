@@ -1,0 +1,227 @@
+#!/bin/bash
+# murmuration — the swarm wrapper: queue, sessions, status.
+#
+# The committed plan files under .aether/swarm/queue are the queue; `next`
+# turns the top ready one into a headless session in its own worktree, and
+# `status` reports on every session. Writers are split by construction: the
+# supervisor writes queue files, the session writes code and commits, and
+# only this wrapper writes state, pushes branches and opens PRs.
+#
+# Usage:
+#   murmuration status            render every queue item and session
+#   murmuration next [--dry-run] [--slug=<slug>] [--session-command=<cmd>]
+#   murmuration prune [--dry-run]
+#
+# `status` and `prune` are local-only. `next` touches the network twice, both
+# after the session ends cleanly: the push and the PR. The session itself can
+# never push — its agent profile denies `git push` and `gh pr` at the tool
+# layer, and the launcher never runs it with approval bypassed.
+set -u
+
+# ── Config ────────────────────────────────────────────────────────────────────
+# Resolved once per invocation, then served from the cache: one
+# `aether config show murmuration --raw` (local wins over global) supplies every
+# key. A machine without aether gets the same behaviour from the defaults —
+# the plugin degrades, it does not fail.
+_CFG_CACHE=""
+_die() { printf 'murmuration: %s\n' "$1" >&2; exit 1; }
+_root() {
+  if [ -z "${_ROOT_CACHE:-}" ]; then
+    _ROOT_CACHE="$(git rev-parse --show-toplevel 2>/dev/null)" \
+      || _die "not inside a git repository"
+  fi
+  printf '%s' "$_ROOT_CACHE"
+}
+
+_cfg() { # _cfg <key> <fallback>
+  local key="$1" v
+  if [ -z "$_CFG_CACHE" ] && command -v aether >/dev/null 2>&1; then
+    _CFG_CACHE="$(aether config show murmuration --raw </dev/null 2>/dev/null || true)"
+  fi
+  v="$(printf '%s\n' "$_CFG_CACHE" \
+    | awk -v k="$key" '$0 ~ "^"k":" { sub("^"k": *", ""); print; exit }')"
+  [ -n "$v" ] && printf '%s' "$v" || printf '%s' "$2"
+}
+
+# Queue and state locations resolve against the repo root, never the CWD —
+# the launcher and the report must agree on the flock wherever they run from.
+_qdir() { printf '%s/%s' "$(_root)" "$(_cfg queue_dir .aether/swarm/queue)"; }
+_sdir() { printf '%s/%s' "$(_root)" "$(_cfg state_dir .aether/swarm/state)"; }
+_rdir() { printf '%s/%s' "$(_root)" "$(_cfg runs_dir .aether/swarm/runs)"; }
+
+# ── Queue plan files ─────────────────────────────────────────────────────────
+# One write-once .md per item: a header block (verify:, budget_minutes:,
+# price:, cluster:, mirror:) then the plan body. Written by the supervisor;
+# the plugin only ever reads them.
+
+_qheader() { # _qheader <slug> <key> — print the header value or nothing
+  local f="$(_qdir)/$1.md" key="$2"
+  [ -f "$f" ] || return 0
+  awk -v k="$key" '$0 ~ "^"k":" { sub("^"k": *", ""); print; exit }' "$f"
+}
+
+# ── Session state ────────────────────────────────────────────────────────────
+# Line 1: state|branch|worktree|pid|started_epoch|budget_minutes — then a
+# free-form parking note on the lines below, written on quarantine.
+
+_state_read() { # _state_read <slug> varname... — loads state fields, empty when absent
+  local f="$(_sdir)/$1"
+  [ -f "$f" ] || return 1
+  shift
+  IFS='|' read -r "$@" <<< "$(head -1 "$f")"
+}
+
+_state_note() { # _state_note <slug> — the parking note lines, if any
+  local f="$(_sdir)/$1"
+  [ -f "$f" ] || return 0
+  tail -n +2 "$f"
+}
+
+_state_write() { # _state_write <slug> <state|branch|worktree|pid|started_epoch|budget_minutes> [note lines on stdin]
+  local f="$(_sdir)/$1"
+  mkdir -p "$(_sdir)"
+  printf '%s\n' "$2" > "$f"
+  cat >> "$f"
+}
+
+_slugs_in_state() { # prints one slug per line, newest session first
+  local d="$(_sdir)"
+  [ -d "$d" ] || return 0
+  for f in "$d"/*; do
+    [ -f "$f" ] || continue
+    printf '%s\t%s\n' "$(awk -F'|' 'NR==1{print $5; exit}' "$f")" "$(basename "$f")"
+  done | sort -rn | cut -f2
+}
+
+_ready_slugs() { # queue files with no state file, in queue (alphabetical) order
+  local q="$(_qdir)" s f
+  [ -d "$q" ] || return 0
+  for f in "$q"/*.md; do
+    [ -f "$f" ] || continue
+    s="$(basename "$f" .md)"
+    [ -f "$(_sdir)/$s" ] || printf '%s\n' "$s"
+  done | sort
+}
+
+# ── status ───────────────────────────────────────────────────────────────────
+
+_cmd_status() {
+  local qdir sdir; qdir="$(_qdir)"; sdir="$(_sdir)"
+  local running=0 quarantined=0 done_n=0 ready_n=0
+  local slug line state branch worktree pid started budget elapsed stale
+  local pause=0
+
+  printf 'flock — %s\n' "$(basename "$(_root)")"
+  [ -d "$qdir" ] || printf '  (no queue directory yet — intake lands plan files in %s)\n' "$(_cfg queue_dir .aether/swarm/queue)"
+
+  # Sessions, newest first — the freshest item is the one a human scans for.
+  while IFS= read -r slug; do
+    [ -n "$slug" ] || continue
+    _state_read "$slug" state branch worktree pid started budget
+    case "$state" in
+      running)
+        running=$((running + 1))
+        elapsed=$(( ($(date +%s) - started) / 60 ))
+        if kill -0 "$pid" 2>/dev/null; then
+          if [ "$elapsed" -gt "$budget" ]; then
+            printf '  %-11s %-28s %s  %sm/%sm  OVERDUE\n' running "$slug" "$branch" "$elapsed" "$budget"
+          else
+            printf '  %-11s %-28s %s  %sm/%sm\n' running "$slug" "$branch" "$elapsed" "$budget"
+          fi
+        else
+          # The wrapper itself died (crash, reboot) — the session is gone but
+          # the state was never updated. Say so; the fix is `prune` or a
+          # hand-written state, never a silent relaunch over the top.
+          printf '  %-11s %-28s %s  STALE — session %s is gone, state still says running\n' running "$slug" "$branch" "$pid"
+        fi
+        ;;
+      quarantined)
+        quarantined=$((quarantined + 1))
+        printf '  %-11s %-28s %s\n' quarantined "$slug" "$branch"
+        _state_note "$slug" | while IFS= read -r line; do
+          [ -n "$line" ] && printf '      %s\n' "$line"
+        done
+        ;;
+      done)
+        done_n=$((done_n + 1))
+        if [ -d "$worktree" ]; then
+          printf '  %-11s %-28s %s  (worktree present — prune when reviewed)\n' done "$slug" "$branch"
+        else
+          printf '  %-11s %-28s %s\n' done "$slug" "$branch"
+        fi
+        ;;
+    esac
+  done < <(_slugs_in_state)
+
+  while IFS= read -r slug; do
+    [ -n "$slug" ] || continue
+    ready_n=$((ready_n + 1))
+    printf '  %-11s %-28s (queue file, no session)\n' ready "$slug"
+  done < <(_ready_slugs)
+
+  printf '— %d running, %d quarantined, %d done, %d ready (max %d parallel)\n' \
+    "$running" "$quarantined" "$done_n" "$ready_n" "$(_cfg max_parallel 2)"
+
+  # Three quarantined in a row from one cluster means intake missed a
+  # coupling — widening into it multiplies the waste, so say it out loud.
+  local c1="" c2="" c3="" s n=0
+  while IFS= read -r s; do
+    _state_read "$s" state _ _ _ _ _ 2>/dev/null
+    [ "${state:-}" = quarantined ] || continue
+    n=$((n + 1))
+    [ "$n" -eq 1 ] && c1="$(_qheader "$s" cluster)"
+    [ "$n" -eq 2 ] && c2="$(_qheader "$s" cluster)"
+    [ "$n" -eq 3 ] && c3="$(_qheader "$s" cluster)" && break
+  done < <(_slugs_in_state)
+  if [ "$n" -eq 3 ] && [ -n "$c1" ] && [ "$c1" = "$c2" ] && [ "$c2" = "$c3" ]; then
+    printf 'PAUSE: the last 3 quarantined items share cluster "%s" — they are probably coupled in a way intake missed. Stop widening; re-run intake on the cluster.\n' "$c1" >&2
+    pause=1
+  fi
+  return "$pause"
+}
+
+# ── next / prune ─────────────────────────────────────────────────────────────
+
+_cmd_next() {
+  printf 'murmuration next is not implemented yet\n' >&2
+  exit 1
+}
+
+_cmd_prune() {
+  printf 'murmuration prune is not implemented yet\n' >&2
+  exit 1
+}
+
+_usage() {
+  cat <<'EOF'
+murmuration — the swarm wrapper: queue, sessions, status
+
+Usage:
+  murmuration status                     render every queue item and session
+  murmuration next [--dry-run] [--slug=<slug>] [--session-command=<cmd>]
+                                         launch the top ready queue item
+  murmuration prune [--dry-run]           remove worktrees of done items
+
+status and prune are local-only; next pushes and opens a PR, and only after
+the session finished cleanly and its verify command passed.
+EOF
+}
+
+main() {
+  # Resolve once, here, in the parent shell: a cache written inside a
+  # command substitution stays in that subshell, and the engine's config
+  # resolution costs more than this whole command should.
+  _ROOT_CACHE="$(git rev-parse --show-toplevel 2>/dev/null)" \
+    || _die "not inside a git repository"
+  if command -v aether >/dev/null 2>&1; then
+    _CFG_CACHE="$(aether config show murmuration --raw </dev/null 2>/dev/null || true)"
+  fi
+  case "${1:-status}" in
+    status) _cmd_status ;;
+    next) shift; _cmd_next "$@" ;;
+    prune) shift; _cmd_prune "$@" ;;
+    help|-h|--help) _usage ;;
+    *) _usage; _die "unknown subcommand: $1" ;;
+  esac
+}
+main "$@"

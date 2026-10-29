@@ -1,0 +1,127 @@
+# murmuration
+
+A flock of starlings moving as one: many coding agents, one direction.
+
+murmuration runs a supervised swarm of coding agents on any decomposable
+problem. The queue is a set of committed, write-once plan files — one per
+item — under `.aether/swarm/queue/`. `murmuration next` turns the top ready
+one into a headless coding session in its own worktree; `murmuration status`
+reports on every session. A human reviews the PRs; nobody supervises a
+session.
+
+## The writer split
+
+No artifact has two kinds of writer:
+
+| Artifact | Writer |
+|---|---|
+| Queue plan files (`.aether/swarm/queue/`) | the supervisor, once — the plugin and the sessions only read them |
+| Code and commits | the headless session |
+| Branch pushes and PRs | the wrapper, never the session |
+| Session state (`.aether/swarm/state/`, `.aether/swarm/runs/`, gitignored) | the plugin only |
+| Linear / Notion mirrors | the supervisor |
+
+The session cannot push even if it tries: its agent profile (below) denies
+`git push` and `gh pr` at the tool layer, and the launcher never runs it with
+approval bypassed — a full bypass retires the per-call resolver that enforces
+the denylist.
+
+## The queue plan file
+
+`.aether/swarm/queue/<slug>.md`, committed, written once by the supervisor:
+
+```markdown
+# <slug>
+Read `docs/swarm/SWARM.md` first.
+
+verify: <the command whose N consecutive green runs mean done>
+budget_minutes: <n>          # optional, overrides config
+price: <n>                   # optional, overrides config
+cluster: <ledger cluster>    # optional, drives the PAUSE warning
+mirror: <Linear URL>         # filled once the mirror issue exists
+
+<plan body: goal, context, acceptance, out of scope, source links>
+```
+
+Ready order is alphabetical — intake names items so the order it wants is the
+order the launcher sees.
+
+## Session state
+
+`.aether/swarm/state/<slug>`, gitignored, plugin-owned. Line 1:
+
+```
+state|branch|worktree|pid|started_epoch|budget_minutes
+```
+
+with state ∈ `running | quarantined | done`. The lines below are a free-form
+parking note, written when an item is quarantined: stop reason from the
+session's export, the cost, and the session's own where-this-stands section.
+
+## The exit contract
+
+`murmuration next` launches the session in the background and returns. The
+wrapper subshell owns everything after the session exits:
+
+- **exit 0 + verify green** → assert the branch is `<prefix><slug>`, push it,
+  open the PR from the session's `PR_BODY.md`, mark the item `done`.
+- **exit 0 + verify red, or the session stopped early (time or price limit,
+  exit 3)** → write the parking note, mark the item `quarantined`, tear the
+  worktree down. A quarantined item is a bounded result, not a failure.
+- **three quarantined items in a row from one cluster** → `murmuration status`
+  prints a PAUSE warning: the items are probably coupled in a way intake
+  missed. Stop widening; re-run intake.
+
+## The session policy — `swarm-worker`
+
+`next` installs [`agents/swarm-worker.toml`](agents/swarm-worker.toml) into
+`~/.vibe/agents/swarm-worker.toml` on first use, and **refuses to overwrite**
+one that is already there — a user's edit wins. The profile is the session's
+entire policy: `permission = "always"` under the normal gate, so nothing
+prompts headless and the denylist stays enforced. It redeclares the machine's
+global refusals minus `git commit` — the session commits, but never pushes
+and never opens PRs.
+
+## The launcher
+
+```bash
+vibe --workdir "<worktree>" --trust \
+  --prompt-file ".aether/swarm/runs/<slug>/handoff.md" \
+  --agent swarm-worker \
+  --time-limit $((budget_minutes * 60)) \
+  --max-price "$price" \
+  --output-dir ".aether/swarm/runs/<slug>/" \
+  --output streaming
+```
+
+The wrapper pays the known one-time costs before the clock starts: the worktree
+(`worktree_root/<repo>-<slug>`), the copied plan file as `PLAN.md`, the
+configured `warmup_command` (deps sync), and a commit-signing check — if a
+signed commit fails in the worktree (agent keyring unreachable headless),
+signing is disabled in that worktree's local git config only. The budget
+measures the session, not the setup.
+
+## Config
+
+All keys live under `[murmuration]` (see the manifest for the full schema
+with defaults): `queue` (`dir` in v1; `linear` is reserved for the multi-user
+flip and reads as unsupported), `queue_dir`, `state_dir`, `runs_dir`,
+`max_parallel`, `budget_minutes`, `price`, `branch_prefix`,
+`acceptance_runs`, `warmup_command`, `worktree_root`. Everything degrades to
+the documented defaults without the aether CLI.
+
+## The supervisor
+
+The `swarm-shepherd` skill (this plugin's `skills/` tree) is the supervisor:
+`intake` — classify, decompose, draft queue files and mirror issues;
+`launch` — hand the next items to the local swarm launcher; `status` — mirror
+local truth to Linear; `digest` — the daily report and Notion summary;
+`close-out` — the campaign retro. It is agent-neutral: the deployed text
+never names this plugin, so it reads the same wherever the connectors exist.
+
+## Out of scope (v1)
+
+Linear as the queue backend, pushing status to the mirror (`flock-status
+--push`), scheduled auto-intake, multi-repo campaigns. The config schema
+reserves the `queue: linear` value from day one so the flip is a config
+change, not a migration.

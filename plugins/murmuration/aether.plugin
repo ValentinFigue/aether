@@ -26,9 +26,11 @@ commands: flock-next.md flock-status.md
 skills: swarm-shepherd
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
+# Global only, like cairn: the wrapper is a user-level tool, and a per-project
+# copy in .bin would survive a suite uninstall that tidies an empty .bin.
 cli: murmuration
 cli.strategy: copy
-cli.scopes: local global
+cli.scopes: global
 
 # ── settings.json ────────────────────────────────────────────────────────────
 permissions: Bash Read Write
@@ -85,6 +87,10 @@ config.acceptance_runs.used_by: /flock-next
 config.warmup_command.default:
 config.warmup_command.doc: Command run once per worktree before the session starts (deps warm-up) — the budget clock starts after it, so first-sync slowness never eats the budget
 config.warmup_command.used_by: /flock-next
+
+config.session_command.default: vibe
+config.session_command.doc: The headless coding-agent binary next launches per item (vibe); overridden by its --session-command flag
+config.session_command.used_by: /flock-next
 
 config.worktree_root.default: ..
 config.worktree_root.doc: Directory worktrees are created under, as worktree_root/<repo>-<slug>

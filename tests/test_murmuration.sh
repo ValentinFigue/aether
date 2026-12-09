@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+# tests/test_murmuration.sh — the flock: profile, status render, launcher,
+# exit contract, prune.
+#
+# Everything runs against throwaway fixtures: a git repo with queue plan
+# files, a bare origin to push to, a fake headless session (the real one
+# costs money and minutes), and a throwaway HOME so the agent-profile install
+# is exercised from zero every time. The CLI runs with a minimal PATH — no
+# aether on it — which is its documented degradation path, so these tests
+# pin the fallback defaults as well as the behaviour.
+set -u
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+. "$REPO/tests/lib.sh"
+
+MURM="$REPO/plugins/murmuration/bin/murmuration"
+# git, awk, sed, sort, pkill, date — and deliberately no aether and no gh.
+MINPATH="/usr/bin:/bin"
+
+FIXTURE="" FAKE=""
+
+make_fixture() { # a repo with an initial commit and a bare origin → FIXTURE
+  local d
+  d="$(mktemp -d)" || exit 1
+  git -C "$d" init -q
+  git -C "$d" config user.name "Swarm Test"
+  git -C "$d" config user.email "swarm@test.local"
+  # The machine's real gitconfig signs commits with a keyring a test cannot
+  # reach — the fixture opts out locally, exactly the trap the launcher's
+  # signing probe handles.
+  git -C "$d" config commit.gpgsign false
+  echo base > "$d/base.txt"
+  git -C "$d" add base.txt
+  git -C "$d" commit -qm "chore: base"
+  git -C "$d" init -q --bare "$d-origin.git"
+  git -C "$d" remote add origin "$d-origin.git"
+  FIXTURE="$d"
+}
+
+make_fake_session() { # a stand-in for the headless binary → FAKE
+  local d
+  d="$(mktemp -d)" || exit 1
+  cat > "$d/fake-session" <<'EOS'
+#!/bin/bash
+wd="" od=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --workdir) wd="$2"; shift 2 ;;
+    --output-dir) od="${2%/}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+cd "$wd" || exit 9
+if [ -n "$FAKE_COMMIT" ]; then
+  echo fix > fix.txt
+  git add fix.txt
+  git commit -qm "fix: the item"
+fi
+printf 'The fix.\n' > PR_BODY.md
+printf '{"outcome": "%s", "cost_usd": 0.42}\n' "${FAKE_OUTCOME:-finished}" > "$od/export.json"
+exit "${FAKE_RC:-0}"
+EOS
+  chmod +x "$d/fake-session"
+  FAKE="$d/fake-session"
+}
+
+# murm <workdir> <args...> — run the CLI under test with a throwaway HOME;
+# sets OUT, returns its exit code.
+murm() {
+  local wd="$1"; shift
+  OUT="$(cd "$wd" && env HOME="$(mktemp -d)" PATH="$MINPATH" "$MURM" "$@" 2>&1)"
+  return $?
+}
+
+queue_file() { # <repo> <slug> <verify> [cluster]
+  mkdir -p "$1/.aether/swarm/queue"
+  printf '# %s\nRead docs/swarm/SWARM.md first.\n\nverify: %s\n' "$2" "$3" > "$1/.aether/swarm/queue/$2.md"
+  [ -n "${4:-}" ] && printf 'cluster: %s\n' "$4" >> "$1/.aether/swarm/queue/$2.md"
+}
+
+state_file() { # <repo> <slug> <line1> [note lines...]
+  local rp="$1" slug="$2" line="$3"
+  mkdir -p "$rp/.aether/swarm/state"
+  printf '%s\n' "$line" > "$rp/.aether/swarm/state/$slug"
+  shift 3
+  [ $# -gt 0 ] && printf '%s\n' "$@" >> "$rp/.aether/swarm/state/$slug"
+}
+
+wait_state() { # <repo> <slug> <prefix> — poll until the state line starts with it
+  local i
+  for i in $(seq 1 100); do
+    case "$(head -1 "$1/.aether/swarm/state/$2" 2>/dev/null)" in
+      "$3"*) return 0 ;;
+    esac
+    sleep 0.1
+  done
+  return 1
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+suite "murmuration — the session policy"
+
+murm "$REPO" profile
+assert_exit 0 $? "profile prints cleanly"
+assert_contains "$OUT" '"git push",' "the profile denies git push"
+assert_contains "$OUT" '"gh pr",' "the profile denies gh pr"
+assert_contains "$OUT" 'permission = "always"' "nothing prompts headless"
+if printf '%s' "$OUT" | grep -q '"git commit"'; then
+  fail "the profile still denies git commit" 'expected no "git commit" denylist entry'
+else
+  pass "the profile allows git commit (absent from the denylist)"
+fi
+
+suite "murmuration — install and uninstall via the engine"
+
+HP="$(mktemp -d)"
+env HOME="$HP" bash "$REPO/bin/aether" install murmuration global >/dev/null 2>&1
+assert_contains "$(env HOME="$HP" bash "$REPO/bin/aether" status 2>&1)" "murmuration" "install lists murmuration in aether status"
+[ -f "$HP/.claude/commands/flock-next.md" ] \
+  && pass "slash commands installed" || fail "slash commands installed"
+[ -x "$HP/.local/bin/murmuration" ] \
+  && pass "CLI installed to the CLI dir" || fail "CLI installed to the CLI dir"
+assert_contains "$(env HOME="$HP" bash "$REPO/bin/aether" config show murmuration 2>&1)" "enabled" "the config schema resolves for murmuration"
+env HOME="$HP" bash "$REPO/bin/aether" uninstall murmuration global >/dev/null 2>&1
+[ ! -f "$HP/.claude/commands/flock-next.md" ] \
+  && pass "uninstall removes the commands" || fail "uninstall removes the commands"
+
+suite "murmuration — status renders the flock"
+
+make_fixture
+murm "$FIXTURE" status
+assert_exit 0 $? "status exits 0 on an empty queue"
+assert_contains "$OUT" "no queue directory yet" "an empty queue says so"
+
+queue_file "$FIXTURE" alpha-item "pnpm test alpha" "cluster-a"
+state_file "$FIXTURE" beta-item "running|swarm/beta-item|/nonexistent-worktree|999999|1|90"
+state_file "$FIXTURE" gamma-item "quarantined|swarm/gamma-item|/nonexistent-worktree-2|1|2|90" "session exited 3 (time limit)" "best hypothesis: lease race"
+state_file "$FIXTURE" delta-item "done|swarm/delta-item|/nonexistent-worktree-3|1|3|90"
+murm "$FIXTURE" status
+assert_contains "$OUT" "STALE" "a running state with a dead pid is called STALE"
+assert_contains "$OUT" "session exited 3 (time limit)" "parking notes are shown"
+assert_contains "$OUT" "ready       alpha-item" "a queue file with no state is ready"
+assert_contains "$OUT" "1 running, 1 quarantined, 1 done, 1 ready" "the summary counts every state"
+
+# A fresh fixture: the PAUSE read is recency-ordered, and an unclustered
+# quarantine between the clustered ones should break the chain — so the
+# clustered three must be alone.
+make_fixture
+queue_file "$FIXTURE" q1 "true" "cluster-a"
+queue_file "$FIXTURE" q2 "true" "cluster-a"
+queue_file "$FIXTURE" q3 "true" "cluster-a"
+state_file "$FIXTURE" q1 "quarantined|swarm/q1|/nowhere|1|1|90"
+state_file "$FIXTURE" q2 "quarantined|swarm/q2|/nowhere|1|2|90"
+state_file "$FIXTURE" q3 "quarantined|swarm/q3|/nowhere|1|3|90"
+murm "$FIXTURE" status >/dev/null 2>&1
+assert_exit 1 $? "status exits 1 when the flock must PAUSE"
+assert_contains "$OUT" "PAUSE" "three quarantined from one cluster say PAUSE"
+assert_contains "$OUT" 'cluster "cluster-a"' "the PAUSE names the cluster"
+queue_file "$FIXTURE" q4 "true" "cluster-b"
+state_file "$FIXTURE" q4 "quarantined|swarm/q4|/nowhere|1|4|90"
+murm "$FIXTURE" status >/dev/null 2>&1
+assert_exit 0 $? "a newer quarantine from another cluster lifts the PAUSE"
+
+suite "murmuration — next: refusal before launch"
+
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" ready-one "true"
+queue_file "$FIXTURE" ready-two "true"
+murm "$FIXTURE" next --dry-run
+assert_contains "$OUT" "would launch ready-one" "dry-run picks the first ready item"
+assert_contains "$OUT" "swarm/ready-one" "the branch carries the configured prefix"
+assert_contains "$OUT" "verify:    true" "dry-run shows the verify command"
+
+queue_file "$FIXTURE" busy-one "true"
+state_file "$FIXTURE" busy-one "running|swarm/busy-one|/nowhere|999999|1|90"
+state_file "$FIXTURE" busy-two "running|swarm/busy-two|/nowhere|999999|2|90"
+murm "$FIXTURE" next
+assert_exit 0 $? "a full flock refuses without erroring"
+assert_contains "$OUT" "refusing: 2 running session(s) is the maximum" "the refusal names the limit"
+
+murm "$FIXTURE" next --slug=busy-one
+assert_contains "$OUT" "already has a session" "a slug with a state refuses a relaunch"
+
+suite "murmuration — next: the exit contract"
+
+# Clean exit, verify green → branch pushed to origin, state done, worktree kept.
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" happy "true" "cluster-h"
+HP="$(mktemp -d)"
+(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" FAKE_COMMIT=1 "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
+wait_state "$FIXTURE" happy done
+assert_contains "$(head -1 "$FIXTURE/.aether/swarm/state/happy")" "done|swarm/happy" "a clean session ends in state done"
+git -C "$FIXTURE-origin.git" rev-parse --verify -q refs/heads/swarm/happy >/dev/null \
+  && pass "the wrapper pushed the branch to origin" \
+  || fail "the wrapper pushed the branch to origin"
+assert_contains "$(cat "$FIXTURE/.aether/swarm/state/happy")" "pushed, but the PR could not be opened" \
+  "without gh, the done note says what is missing"
+[ -f "$HP/.vibe/agents/swarm-worker.toml" ] \
+  && pass "the launcher installs the session profile on first use" \
+  || fail "the launcher installs the session profile on first use"
+murm "$FIXTURE" status
+assert_contains "$OUT" "worktree present — prune" "a done item with its worktree still present says so"
+WT="$(cd "$FIXTURE/.." && pwd)/$(basename "$FIXTURE")-happy"
+[ -d "$WT" ] && pass "a done item keeps its worktree for review" || fail "a done item keeps its worktree for review"
+murm "$FIXTURE" prune --dry-run
+assert_contains "$OUT" "would remove" "prune --dry-run only reports"
+[ -d "$WT" ] && pass "prune --dry-run touches nothing" || fail "prune --dry-run touches nothing"
+murm "$FIXTURE" prune
+assert_contains "$OUT" "removed" "prune removes the done item's worktree"
+[ -d "$WT" ] && fail "prune removed the worktree" || pass "prune removed the worktree"
+
+# Verify red on a clean exit → quarantined, worktree torn down.
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" verify-red "false" "cluster-v"
+HP="$(mktemp -d)"
+(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" FAKE_COMMIT=1 "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
+wait_state "$FIXTURE" verify-red quarantined
+assert_contains "$(cat "$FIXTURE/.aether/swarm/state/verify-red")" "verify re-run failed" "a red verify quarantines the item"
+WT="$(cd "$FIXTURE/.." && pwd)/$(basename "$FIXTURE")-verify-red"
+[ -d "$WT" ] && fail "a quarantined item's worktree is torn down" || pass "a quarantined item's worktree is torn down"
+
+# Stopped early (time or price limit, exit 3) → quarantined with the export facts.
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" budget "true" "cluster-b"
+HP="$(mktemp -d)"
+(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" FAKE_RC=3 "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
+wait_state "$FIXTURE" budget quarantined
+assert_contains "$(cat "$FIXTURE/.aether/swarm/state/budget")" "time or price limit" "exit 3 quarantines as a budget stop"
+assert_contains "$(cat "$FIXTURE/.aether/swarm/state/budget")" "cost: \$0.42" "the parking note carries the session cost"
+
+# A user-edited profile wins — the launch refuses and the item stays ready.
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" profile-edit "true" "cluster-p"
+HP="$(mktemp -d)"
+mkdir -p "$HP/.vibe/agents"
+printf 'display_name = "Mine"\n' > "$HP/.vibe/agents/swarm-worker.toml"
+(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
+[ ! -f "$FIXTURE/.aether/swarm/state/profile-edit" ] \
+  && pass "a refused launch leaves the item ready (no state written)" \
+  || fail "a refused launch leaves the item ready (no state written)"
+assert_contains "$(cat "$HP/.vibe/agents/swarm-worker.toml")" 'Mine' "the user's profile edit is left untouched"
+
+summary

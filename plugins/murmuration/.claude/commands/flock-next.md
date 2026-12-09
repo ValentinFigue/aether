@@ -6,6 +6,7 @@ Parse $ARGUMENTS for flags. Supported flags:
 |------|--------|
 | `--dry-run` | Report which item would launch, its branch, worktree and budget — touch nothing |
 | `--slug=<slug>` | Launch that queue item instead of the top ready one |
+| `--session-command=<cmd>` | Launch with this headless binary instead of the configured one (`vibe` by default) |
 | `--help` | Print this flag table and stop |
 
 The queue is the set of committed plan files under `.aether/swarm/queue/` —

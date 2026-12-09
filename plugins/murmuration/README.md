@@ -74,13 +74,14 @@ wrapper subshell owns everything after the session exits:
 
 ## The session policy — `swarm-worker`
 
-`next` installs [`agents/swarm-worker.toml`](agents/swarm-worker.toml) into
-`~/.vibe/agents/swarm-worker.toml` on first use, and **refuses to overwrite**
-one that is already there — a user's edit wins. The profile is the session's
+`next` installs the swarm-worker profile into `~/.vibe/agents/
+swarm-worker.toml` on first use and **refuses to overwrite** one that is
+already there and differs — a user's edit wins. The profile is the session's
 entire policy: `permission = "always"` under the normal gate, so nothing
 prompts headless and the denylist stays enforced. It redeclares the machine's
 global refusals minus `git commit` — the session commits, but never pushes
-and never opens PRs.
+and never opens PRs. `murmuration profile` prints it; the CLI embeds it as
+its single source, because the install engine ships only declared assets.
 
 ## The launcher
 

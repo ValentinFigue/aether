@@ -11,6 +11,19 @@ number. Their individual histories are preserved under
 
 ### Added
 
+- **murmuration plugin — `/flock-next` · `/flock-status` · `swarm-shepherd` skill · `murmuration` CLI** — a supervised
+  swarm of coding agents on any decomposable problem. The queue is the committed plan files under
+  `.aether/swarm/queue/` (written once by the supervisor); `flock-next` turns the top ready one into a headless coding
+  session in its own worktree, paying the known one-time costs (deps warm-up, the commit-signing probe) before the
+  budget clock starts. Writers are split by construction: the session writes code and commits, only the wrapper
+  pushes branches and opens PRs, and the session's `swarm-worker` agent profile denies `git push` and `gh pr` at the
+  tool layer — `--auto-approve` is never passed, because a full bypass retires the resolver that enforces the
+  denylist. Sessions are bounded by the CLI's own time limit and price cap; on expiry, a red verify, or an early stop,
+  the item is quarantined with a parking note (stop reason, cost, the session's own where-this-stands) and its
+  worktree torn down — and three quarantined items in a row from one cluster make `flock-status` print a PAUSE
+  warning. `swarm-shepherd` is the Work-side supervisor skill: intake (swarmability check, drafts behind a chat
+  approval gate), launch, the Linear status mirror, the daily digest, close-out. No hooks, nothing server-side, and
+  `queue: linear` is reserved in the config schema so the multi-user flip stays a config change.
 - **`/address-pr` (temper)** — resolve every reviewer comment on an open PR. Gathers the
   threads with their resolution state (GraphQL, so resolved and outdated ones are skipped
   and named, not re-addressed), presents a resolution plan — one conventional commit per

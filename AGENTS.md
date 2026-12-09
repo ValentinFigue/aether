@@ -6,12 +6,13 @@ intercepts a tool call, so this file plus the installed aether skills are the
 whole discipline. Invoke them deliberately at each checkpoint — nothing will
 nudge you if you forget.
 
-The lifecycle: **plan → build → integrate → review → ship**
+The lifecycle: **plan → build → swarm → integrate → review → ship**
 
 | Stage | Command | Plugin |
 |---|---|---|
 | plan | `critique-plan` | whetstone |
 | build | `bonsai-first` | bonsai |
+| swarm | `flock-next` · `flock-status` · `swarm-shepherd` | murmuration |
 | integrate | `sync-main` | splice |
 | review | `critique-diff` · `critique-pr` · `interview-pr` · `address-pr` | temper |
 | ship | `draft-commit` · `draft-pr` · `draft-changelog` · `draft-summary` · `watch-pr` | cairn |
@@ -19,6 +20,12 @@ The lifecycle: **plan → build → integrate → review → ship**
 
 `draft-config` (trellis) sits outside the lifecycle: it writes the
 `.aether/config` the others read.
+
+`flock-next`/`flock-status` (murmuration) run parallel coding sessions off the
+committed plan files in `.aether/swarm/queue/`. The session writes code and
+commits; only the wrapper pushes branches and opens PRs, and the session's
+agent profile denies `git push` and `gh pr` outright — the checkpoints above
+run inside each session, they are not bypassed by being headless.
 
 One rule rides along at every stage: `sync-docs` (temper) — keep documentation
 and docstrings true to the code in the same change that alters it.

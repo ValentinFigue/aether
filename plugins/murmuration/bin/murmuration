@@ -1,0 +1,569 @@
+#!/bin/bash
+# murmuration — the swarm wrapper: queue, sessions, status.
+#
+# The committed plan files under .aether/swarm/queue are the queue; `next`
+# turns the top ready one into a headless session in its own worktree, and
+# `status` reports on every session. Writers are split by construction: the
+# supervisor writes queue files, the session writes code and commits, and
+# only this wrapper writes state, pushes branches and opens PRs.
+#
+# Usage:
+#   murmuration status            render every queue item and session
+#   murmuration next [--dry-run] [--slug=<slug>] [--session-command=<cmd>]
+#   murmuration prune [--dry-run]
+#
+# `status` and `prune` are local-only. `next` touches the network twice, both
+# after the session ends cleanly: the push and the PR. The session itself can
+# never push — its agent profile denies `git push` and `gh pr` at the tool
+# layer, and the launcher never runs it with approval bypassed.
+set -u
+
+# ── Config ────────────────────────────────────────────────────────────────────
+# Resolved once per invocation, then served from the cache: one
+# `aether config show murmuration --raw` (local wins over global) supplies every
+# key. A machine without aether gets the same behaviour from the defaults —
+# the plugin degrades, it does not fail.
+_CFG_CACHE=""
+_die() { printf 'murmuration: %s\n' "$1" >&2; exit 1; }
+_root() {
+  if [ -z "${_ROOT_CACHE:-}" ]; then
+    _ROOT_CACHE="$(git rev-parse --show-toplevel 2>/dev/null)" \
+      || _die "not inside a git repository"
+  fi
+  printf '%s' "$_ROOT_CACHE"
+}
+
+_cfg() { # _cfg <key> <fallback>
+  local key="$1" v
+  if [ -z "$_CFG_CACHE" ] && command -v aether >/dev/null 2>&1; then
+    _CFG_CACHE="$(aether config show murmuration --raw </dev/null 2>/dev/null || true)"
+  fi
+  v="$(printf '%s\n' "$_CFG_CACHE" \
+    | awk -v k="$key" '$0 ~ "^"k":" { sub("^"k": *", ""); print; exit }')"
+  [ -n "$v" ] && printf '%s' "$v" || printf '%s' "$2"
+}
+
+# Queue and state locations resolve against the repo root, never the CWD —
+# the launcher and the report must agree on the flock wherever they run from.
+_qdir() { printf '%s/%s' "$(_root)" "$(_cfg queue_dir .aether/swarm/queue)"; }
+_sdir() { printf '%s/%s' "$(_root)" "$(_cfg state_dir .aether/swarm/state)"; }
+_rdir() { printf '%s/%s' "$(_root)" "$(_cfg runs_dir .aether/swarm/runs)"; }
+
+# ── Queue plan files ─────────────────────────────────────────────────────────
+# One write-once .md per item: a header block (verify:, budget_minutes:,
+# price:, cluster:, mirror:) then the plan body. Written by the supervisor;
+# the plugin only ever reads them.
+
+_qheader() { # _qheader <slug> <key> — print the header value or nothing
+  local f="$(_qdir)/$1.md" key="$2"
+  [ -f "$f" ] || return 0
+  awk -v k="$key" '$0 ~ "^"k":" { sub("^"k": *", ""); print; exit }' "$f"
+}
+
+# ── Session state ────────────────────────────────────────────────────────────
+# Line 1: state|branch|worktree|pid|started_epoch|budget_minutes — then a
+# free-form parking note on the lines below, written on quarantine.
+
+_state_read() { # _state_read <slug> varname... — loads state fields, empty when absent
+  local f="$(_sdir)/$1"
+  [ -f "$f" ] || return 1
+  shift
+  IFS='|' read -r "$@" <<< "$(head -1 "$f")"
+}
+
+_state_note() { # _state_note <slug> — the parking note lines, if any
+  local f="$(_sdir)/$1"
+  [ -f "$f" ] || return 0
+  tail -n +2 "$f"
+}
+
+_state_write() { # _state_write <slug> <state|branch|worktree|pid|started_epoch|budget_minutes> [note lines on stdin]
+  local f="$(_sdir)/$1"
+  mkdir -p "$(_sdir)"
+  printf '%s\n' "$2" > "$f"
+  cat >> "$f"
+}
+
+_slugs_in_state() { # prints one slug per line, newest session first
+  local d="$(_sdir)"
+  [ -d "$d" ] || return 0
+  for f in "$d"/*; do
+    [ -f "$f" ] || continue
+    printf '%s\t%s\n' "$(awk -F'|' 'NR==1{print $5; exit}' "$f")" "$(basename "$f")"
+  done | sort -rn | cut -f2
+}
+
+_ready_slugs() { # queue files with no state file, in queue (alphabetical) order
+  local q="$(_qdir)" s f
+  [ -d "$q" ] || return 0
+  for f in "$q"/*.md; do
+    [ -f "$f" ] || continue
+    s="$(basename "$f" .md)"
+    [ -f "$(_sdir)/$s" ] || printf '%s\n' "$s"
+  done | sort
+}
+
+# ── status ───────────────────────────────────────────────────────────────────
+
+_cmd_status() {
+  local qdir sdir; qdir="$(_qdir)"; sdir="$(_sdir)"
+  local running=0 quarantined=0 done_n=0 ready_n=0
+  local slug line state branch worktree pid started budget elapsed stale
+  local pause=0
+
+  printf 'flock — %s\n' "$(basename "$(_root)")"
+  [ -d "$qdir" ] || printf '  (no queue directory yet — intake lands plan files in %s)\n' "$(_cfg queue_dir .aether/swarm/queue)"
+
+  # Sessions, newest first — the freshest item is the one a human scans for.
+  while IFS= read -r slug; do
+    [ -n "$slug" ] || continue
+    _state_read "$slug" state branch worktree pid started budget
+    case "$state" in
+      running)
+        running=$((running + 1))
+        elapsed=$(( ($(date +%s) - started) / 60 ))
+        if kill -0 "$pid" 2>/dev/null; then
+          if [ "$elapsed" -gt "$budget" ]; then
+            printf '  %-11s %-28s %s  %sm/%sm  OVERDUE\n' running "$slug" "$branch" "$elapsed" "$budget"
+          else
+            printf '  %-11s %-28s %s  %sm/%sm\n' running "$slug" "$branch" "$elapsed" "$budget"
+          fi
+        else
+          # The wrapper itself died (crash, reboot) — the session is gone but
+          # the state was never updated. Say so; the fix is `prune` or a
+          # hand-written state, never a silent relaunch over the top.
+          printf '  %-11s %-28s %s  STALE — session %s is gone, state still says running\n' running "$slug" "$branch" "$pid"
+        fi
+        ;;
+      quarantined)
+        quarantined=$((quarantined + 1))
+        printf '  %-11s %-28s %s\n' quarantined "$slug" "$branch"
+        _state_note "$slug" | while IFS= read -r line; do
+          [ -n "$line" ] && printf '      %s\n' "$line"
+        done
+        ;;
+      done)
+        done_n=$((done_n + 1))
+        if [ -d "$worktree" ]; then
+          printf '  %-11s %-28s %s  (worktree present — prune when reviewed)\n' done "$slug" "$branch"
+        else
+          printf '  %-11s %-28s %s\n' done "$slug" "$branch"
+        fi
+        ;;
+    esac
+  done < <(_slugs_in_state)
+
+  while IFS= read -r slug; do
+    [ -n "$slug" ] || continue
+    ready_n=$((ready_n + 1))
+    printf '  %-11s %-28s (queue file, no session)\n' ready "$slug"
+  done < <(_ready_slugs)
+
+  printf '— %d running, %d quarantined, %d done, %d ready (max %d parallel)\n' \
+    "$running" "$quarantined" "$done_n" "$ready_n" "$(_cfg max_parallel 2)"
+
+  # Three quarantined in a row from one cluster means intake missed a
+  # coupling — widening into it multiplies the waste, so say it out loud.
+  local c1="" c2="" c3="" s n=0
+  while IFS= read -r s; do
+    _state_read "$s" state _ _ _ _ _ 2>/dev/null
+    [ "${state:-}" = quarantined ] || continue
+    n=$((n + 1))
+    [ "$n" -eq 1 ] && c1="$(_qheader "$s" cluster)"
+    [ "$n" -eq 2 ] && c2="$(_qheader "$s" cluster)"
+    [ "$n" -eq 3 ] && c3="$(_qheader "$s" cluster)" && break
+  done < <(_slugs_in_state)
+  if [ "$n" -eq 3 ] && [ -n "$c1" ] && [ "$c1" = "$c2" ] && [ "$c2" = "$c3" ]; then
+    printf 'PAUSE: the last 3 quarantined items share cluster "%s" — they are probably coupled in a way intake missed. Stop widening; re-run intake on the cluster.\n' "$c1" >&2
+    pause=1
+  fi
+  return "$pause"
+}
+
+# ── next ─────────────────────────────────────────────────────────────────────
+
+_ready_first() { _ready_slugs | sed -n '1p'; }
+
+_worktree_path() { # worktree_root resolves against the repo, never the CWD
+  local wr p
+  wr="$(_cfg worktree_root ..)"
+  case "$wr" in
+    /*) p="$wr" ;;
+    *) p="$(_root)/$wr" ;;
+  esac
+  # Normalize: a literal `../repo-slug` in the state file and the kill-list
+  # pattern must be the real path, not one that survives on `..` remaining.
+  p="$(cd "$p" && pwd)"
+  printf '%s/%s-%s' "$p" "$(basename "$(_root)")" "$1"
+}
+
+# The session policy, embedded here as its single source — the engine installs
+# only declared assets, so a sibling file would not reach an installed CLI.
+# `murmuration profile` prints it for review. Profile lists REPLACE the
+# machine's global ones, so this redeclares every refusal minus git commit.
+_profile() {
+  cat <<'EOF'
+# swarm-worker — the headless session's entire policy.
+#
+# Installed by `murmuration next` into ~/.vibe/agents/swarm-worker.toml, only
+# when absent — a profile the user edited wins, and the launcher refuses to
+# overwrite it. The two load-bearing lines:
+#   permission = "always"  — nothing prompts, so the session runs unattended.
+#   no bypass               — under the normal gate the per-call resolver stays
+#                             active, which is what enforces the denylist. A
+#                             full approval bypass retires that resolver and
+#                             would silently strip the push refusal; the
+#                             launcher therefore never passes one.
+display_name = "Swarm Worker"
+description = "Headless swarm session: full repo access, commits yes, pushes and PRs no"
+safety = "destructive"
+
+[tools.bash]
+permission = "always"
+denylist = [
+    # The wrapper owns these, never the session — prefix matching covers every
+    # ref and flag:
+    "git push",
+    "gh pr",
+    # Blast-radius guards:
+    "git reset --hard",
+    "git stash drop",
+    "git stash clear",
+    "rm -rf",
+    "sudo",
+    # The global list's interactive/debug entries, redeclared:
+    "gdb",
+    "pdb",
+    "passwd",
+    "nano",
+    "vim",
+    "vi",
+    "emacs",
+    "bash -i",
+    "sh -i",
+    "zsh -i",
+    "fish -i",
+    "dash -i",
+    "screen",
+    "tmux",
+    "uv run node",
+]
+# Empty on purpose: the session runs real builds and test suites (uv, pnpm,
+# cargo), and a prompt no one answers is a hang.
+sensitive_patterns = []
+EOF
+}
+
+_install_profile() {
+  local agdir="$HOME/.vibe/agents"
+  mkdir -p "$agdir"
+  if [ -f "$agdir/swarm-worker.toml" ]; then
+    if _profile | cmp -s - "$agdir/swarm-worker.toml"; then
+      return 0
+    fi
+    printf 'refusing: %s exists and differs from the profile this launcher installs — a user edit wins; delete or reconcile it first\n' \
+      "$agdir/swarm-worker.toml"
+    return 1
+  fi
+  _profile > "$agdir/swarm-worker.toml"
+  printf 'installed %s\n' "$agdir/swarm-worker.toml"
+}
+
+# The exit contract — owned by the wrapper, not the session. Runs in the
+# launcher's subshell after the session exits:
+#   clean exit + verify green → assert the branch, push, open the PR, done
+#   anything else              → parking note, quarantined, teardown
+_post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> <budget>
+  local slug="$1" branch="$2" wt="$3" rund="$4" verify="$5" rc="$6" started="$7" budget="$8"
+  local sdir; sdir="$(_sdir)"
+
+  # Kill-list: stray dev servers the session left behind are a known leak, and
+  # the worktree path scopes the match to this item's processes only.
+  pkill -TERM -f "$wt" 2>/dev/null || true
+
+  local why=""
+  if [ "$rc" -eq 3 ]; then
+    why="stopped at the time or price limit"
+  elif [ "$rc" -ne 0 ]; then
+    why="session exited with status $rc"
+  else
+    local outcome
+    outcome="$(sed -n 's/.*"outcome": *"\([^"]*\)".*/\1/p' "$rund/export.json" 2>/dev/null | sed -n '1p')"
+    if [ -n "$outcome" ] && [ "$outcome" != finished ]; then
+      why="session outcome: $outcome"
+    elif [ -z "$verify" ]; then
+      why="the queue file has no verify: command — done cannot be proven"
+    elif ! (cd "$wt" && bash -c "$verify" >/dev/null 2>&1); then
+      why="verify re-run failed"
+    fi
+  fi
+
+  if [ -n "$why" ]; then
+    { printf 'quarantined|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget"
+      printf '%s\n' "$why"
+      [ -f "$rund/export.json" ] && sed -n 's/.*"cost_usd": *\([0-9.]*\).*/cost: $\1/p' "$rund/export.json" | sed -n '1p'
+      [ -f "$wt/PR_BODY.md" ] && sed -n '/^## Where this stands/,$p' "$wt/PR_BODY.md" | head -8
+    } > "$sdir/$slug"
+    # Fail closed on unsaved work: `git worktree remove` refuses a dirty
+    # worktree, and the session's commits live on the branch in shared .git
+    # regardless — teardown loses nothing that was committed. The launcher's
+    # own copies (PLAN.md, PR_BODY.md — its content already extracted above)
+    # are not the session's work; clearing them is what makes the refusal
+    # mean "unsaved agent work", and only that.
+    rm -f "$wt/PLAN.md" "$wt/PR_BODY.md"
+    git worktree remove "$wt" 2>/dev/null \
+      || printf 'worktree kept (it has uncommitted changes)\n' >> "$sdir/$slug"
+    return 0
+  fi
+
+  # Clean exit, verify green. The branch assertion is the last guard before
+  # anything leaves the machine.
+  local cur
+  cur="$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null)"
+  if [ "$cur" != "$branch" ]; then
+    { printf 'quarantined|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget"
+      printf 'session left HEAD on %s, not %s\n' "$cur" "$branch"
+    } > "$sdir/$slug"
+    git worktree remove "$wt" 2>/dev/null || true
+    return 0
+  fi
+
+  if ! git -C "$wt" push -u origin "$branch" >>"$rund/log.txt" 2>&1; then
+    { printf 'quarantined|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget"
+      printf 'push failed — see %s/log.txt\n' "$rund"
+    } > "$sdir/$slug"
+    git worktree remove "$wt" 2>/dev/null || true
+    return 0
+  fi
+
+  # The PR: title from PLAN.md's first heading, body from the session's
+  # PR_BODY.md. A PR that cannot be opened is still a done item — the branch
+  # is pushed — but the note says what is missing.
+  local title body
+  title="$(awk '/^# /{sub(/^# +/, ""); print; exit}' "$wt/PLAN.md")"
+  [ -n "$title" ] || title="$branch"
+  body="$wt/PR_BODY.md"
+  if [ ! -f "$body" ]; then
+    printf 'Swarm item %s — see PLAN.md.\n' "$slug" > "$rund/pr-body-fallback.md"
+    body="$rund/pr-body-fallback.md"
+  fi
+  if command -v gh >/dev/null 2>&1 \
+    && gh pr create --title "$title" --body-file "$body" --head "$branch" >>"$rund/log.txt" 2>&1; then
+    printf 'done|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget" > "$sdir/$slug"
+  else
+    { printf 'done|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget"
+      printf 'pushed, but the PR could not be opened — open it by hand from branch %s\n' "$branch"
+    } > "$sdir/$slug"
+  fi
+}
+
+_cmd_next() {
+  local dry_run=0 slug="" session_cmd="" a
+  for a in "$@"; do
+    case "$a" in
+      --dry-run) dry_run=1 ;;
+      --slug=*) slug="${a#--slug=}" ;;
+      --session-command=*) session_cmd="${a#--session-command=}" ;;
+      --help) _usage; return 0 ;;
+      *) _die "unknown flag: $a (see murmuration help)" ;;
+    esac
+  done
+  case "$(_cfg enabled true)" in false|off|no|0)
+    _die "murmuration is disabled for this project. Run 'aether enable murmuration' to re-enable." ;;
+  esac
+
+  local qdir sdir rdir; qdir="$(_qdir)"; sdir="$(_sdir)"; rdir="$(_rdir)"
+
+  if [ -n "$slug" ]; then
+    [ -f "$qdir/$slug.md" ] || _die "no queue file for $slug"
+    if [ -f "$sdir/$slug" ]; then
+      printf 'refusing: %s already has a session (state file present)\n' "$slug"
+      return 0
+    fi
+  else
+    slug="$(_ready_first)"
+    if [ -z "$slug" ]; then
+      printf 'nothing to launch: no ready item in the queue\n'
+      return 0
+    fi
+  fi
+
+  # A refusal is the flock saying it is full — exit 0, not an error.
+  local running=0 f first maxp
+  maxp="$(_cfg max_parallel 2)"
+  for f in "$sdir"/*; do
+    [ -f "$f" ] || continue
+    first="$(head -1 "$f")"
+    [ "${first%%|*}" = running ] && running=$((running + 1))
+  done
+  if [ "$running" -ge "$maxp" ]; then
+    printf 'refusing: %d running session(s) is the maximum (max_parallel %d)\n' "$running" "$maxp"
+    return 0
+  fi
+
+  local verify budget price
+  verify="$(_qheader "$slug" verify)"
+  budget="$(_qheader "$slug" budget_minutes)"
+  [ -n "$budget" ] || budget="$(_cfg budget_minutes 90)"
+  price="$(_qheader "$slug" price)"
+  [ -n "$price" ] || price="$(_cfg price 5)"
+  [ -n "$session_cmd" ] || session_cmd="$(_cfg session_command vibe)"
+  # Refuse before anything is created: a malformed header would otherwise break
+  # the launch arithmetic with a worktree already on disk.
+  case "$budget" in *[!0-9]*) _die "budget_minutes is not a whole number: $budget" ;; esac
+  case "$price" in *[!0-9.]*) _die "price is not a number: $price" ;; esac
+
+  local branch worktree
+  branch="$(_cfg branch_prefix swarm/)$slug"
+  worktree="$(_worktree_path "$slug")"
+
+  if [ "$dry_run" -eq 1 ]; then
+    printf 'would launch %s\n  branch:    %s\n  worktree:  %s\n  budget:    %sm\n  price:     $%s\n  verify:    %s\n  session:   %s\n' \
+      "$slug" "$branch" "$worktree" "$budget" "$price" "${verify:-(none)}" "$session_cmd"
+    return 0
+  fi
+
+  [ -e "$worktree" ] && _die "worktree $worktree already exists"
+  git worktree add "$worktree" -b "$branch" >/dev/null 2>&1 \
+    || _die "could not create worktree $worktree (does branch $branch already exist?)"
+  cp "$qdir/$slug.md" "$worktree/PLAN.md"
+
+  # The launcher pays the known one-time costs so the budget clock measures
+  # the session, not the setup.
+  local warmup; warmup="$(_cfg warmup_command '')"
+  if [ -n "$warmup" ]; then
+    if ! (cd "$worktree" && bash -c "$warmup" >/dev/null 2>&1); then
+      git worktree remove --force "$worktree" 2>/dev/null || true
+      _die "warm-up command failed: $warmup"
+    fi
+  fi
+
+  # Commit signing: agent keyrings are routinely unreachable from a headless
+  # subprocess — probe with an empty commit, drop it again, and if signing
+  # fails disable it in this worktree's local config only.
+  if [ "$(git -C "$worktree" config commit.gpgsign 2>/dev/null)" = true ]; then
+    if ! git -C "$worktree" commit --allow-empty -q -m "swarm: signing probe" 2>/dev/null; then
+      git -C "$worktree" config commit.gpgsign false
+      if git -C "$worktree" commit --allow-empty -q -m "swarm: signing probe" 2>/dev/null; then
+        printf 'signing: agent keyring unreachable headless — commit signing disabled in this worktree only\n'
+      else
+        git worktree remove --force "$worktree" 2>/dev/null || true
+        _die "cannot produce a commit in $worktree even with signing off"
+      fi
+      git -C "$worktree" reset -q --soft HEAD~1 2>/dev/null || true
+    else
+      git -C "$worktree" reset -q --soft HEAD~1
+    fi
+  fi
+
+  _install_profile || { git worktree remove "$worktree" 2>/dev/null || true; return 0; }
+
+  local rund; rund="$rdir/$slug"
+  mkdir -p "$rund"
+  local runs; runs="$(_cfg acceptance_runs 10)"
+  cat > "$rund/handoff.md" <<EOF
+Read PLAN.md and implement it step by step.
+You may commit to this branch. You cannot push or open PRs — the launcher does that when you finish.
+Done means PLAN.md's verify command passes $runs consecutive runs.
+Write a PR_BODY.md summarizing the change before you finish.
+If you stop before done, append a section "## Where this stands" to PR_BODY.md with what you tried and your best hypothesis.
+EOF
+
+  local started; started=$(date +%s)
+  # The wrapper subshell owns the state file end to end — writing `running`
+  # from the parent after the fork would race a session that finishes fast
+  # (tests do) and resurrect a finished item as running. $$ here is the
+  # subshell: it lives exactly until post-processing ends, which is the
+  # liveness a status report wants, and its cmdline never matches the
+  # worktree path the kill-list targets.
+  (
+    mkdir -p "$sdir"
+    printf 'running|%s|%s|%s|%s|%s\n' "$branch" "$worktree" "$$" "$started" "$budget" > "$sdir/$slug"
+    "$session_cmd" --workdir "$worktree" --trust \
+      --prompt-file "$rund/handoff.md" \
+      --agent swarm-worker \
+      --time-limit $((budget * 60)) \
+      --max-price "$price" \
+      --output-dir "$rund/" \
+      --output streaming > "$rund/log.txt" 2>&1
+    rc=$?
+    _post_session "$slug" "$branch" "$worktree" "$rund" "$verify" "$rc" "$started" "$budget"
+  ) &
+  printf 'launched %s\n  branch:    %s\n  worktree:  %s\n  budget:    %sm  price: $%s\n  status:    murmuration status\n' \
+    "$slug" "$branch" "$worktree" "$budget" "$price"
+}
+
+# ── prune ────────────────────────────────────────────────────────────────────
+
+_cmd_prune() {
+  local dry=0 a sdir f state branch wt
+  for a in "$@"; do
+    case "$a" in
+      --dry-run) dry=1 ;;
+      --help) _usage; return 0 ;;
+      *) _die "unknown flag: $a (see murmuration help)" ;;
+    esac
+  done
+  sdir="$(_sdir)"
+  for f in "$sdir"/*; do
+    [ -f "$f" ] || continue
+    IFS='|' read -r state branch wt _p _s _b <<< "$(head -1 "$f")"
+    [ "${state:-}" = done ] || continue
+    [ -n "${wt:-}" ] && [ -d "$wt" ] || continue
+    if [ "$dry" -eq 1 ]; then
+      printf 'would remove %s\n' "$wt"
+    else
+      # The launcher's copies are not the session's work (see the quarantine
+      # path); clearing them keeps the removal's refusal honest.
+      rm -f "$wt/PLAN.md" "$wt/PR_BODY.md"
+      if git worktree remove "$wt" 2>/dev/null; then
+        printf 'removed %s\n' "$wt"
+      else
+        printf 'kept %s (uncommitted changes — resolve by hand)\n' "$wt"
+      fi
+    fi
+  done
+  [ "$dry" -eq 1 ] || git worktree prune 2>/dev/null || true
+}
+
+_usage() {
+  cat <<'EOF'
+murmuration — the swarm wrapper: queue, sessions, status
+
+Usage:
+  murmuration status                     render every queue item and session
+  murmuration next [--dry-run] [--slug=<slug>] [--session-command=<cmd>]
+                                         launch the top ready queue item
+  murmuration prune [--dry-run]           remove worktrees of done items
+  murmuration profile                    print the swarm-worker session policy
+
+status and prune are local-only; next pushes and opens a PR, and only after
+the session finished cleanly and its verify command passed. profile prints
+what next installs into ~/.vibe/agents/ on first use.
+EOF
+}
+
+main() {
+  # Resolve the engine config once, here, in the parent shell: a cache
+  # written inside a command substitution stays in that subshell, and the
+  # engine's config resolution costs more than this whole command should.
+  if command -v aether >/dev/null 2>&1; then
+    _CFG_CACHE="$(aether config show murmuration --raw </dev/null 2>/dev/null || true)"
+  fi
+  # The repo root is needed by everything that touches the flock; `profile`
+  # and `help` are repo-independent and must print anywhere.
+  case "${1:-status}" in
+    status|next|prune)
+      _ROOT_CACHE="$(git rev-parse --show-toplevel 2>/dev/null)" \
+        || _die "not inside a git repository" ;;
+  esac
+  case "${1:-status}" in
+    status) _cmd_status ;;
+    next) shift; _cmd_next "$@" ;;
+    prune) shift; _cmd_prune "$@" ;;
+    profile) _profile ;;
+    help|-h|--help) _usage ;;
+    *) _usage; _die "unknown subcommand: $1" ;;
+  esac
+}
+main "$@"

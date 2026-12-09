@@ -1,20 +1,25 @@
 <!-- aether:start -->
 # aether suite — Claude Code discipline rules
 
-aether coordinates five plugins across the full development lifecycle:
-**plan → build → integrate → review → ship**
+aether coordinates seven plugins across the full development lifecycle:
+**plan → build → swarm → integrate → review → ship**
 
 ```
-whetstone  →  bonsai  →  splice  →  temper  →  cairn
- (plan)       (build)  (integrate) (review)    (ship)
+whetstone  →  bonsai  →  murmuration  →  splice  →  temper  →  cairn
+ (plan)       (build)    (swarm)         (integrate) (review)    (ship)
 ```
 
-Each plugin covers one stage. The four hooked plugins fire in this order on
-`git commit`; splice has no hook and runs when invoked. A single bypass
-(`# aether:skip`) silences all four hooks.
+Each plugin covers one stage. The four hooked plugins (whetstone, bonsai,
+temper, cairn) fire in that chain's order on `git commit`; the others have no
+hook and run when invoked. A single bypass (`# aether:skip`) silences all four
+hooks.
 
-A sixth plugin, **trellis**, sits outside the lifecycle: it has no hook and no
-gate, and `/draft-config` writes the config the other five read.
+Outside the commit chain: **murmuration** (`/flock-next`, `/flock-status`,
+the `swarm-shepherd` skill) launches supervised parallel coding sessions off
+the committed plan files in `.aether/swarm/queue/` — the session commits, the
+wrapper pushes and opens the PR, and the session's agent profile denies
+`git push` and `gh pr` outright —
+and **trellis** (`/draft-config`) writes the config the others read.
 
 ---
 

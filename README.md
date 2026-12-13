@@ -75,9 +75,10 @@ radius unrelated to its size — which is the argument the tool makes, applied t
 | [splice](plugins/splice/) | Integrate | `/sync-main` merges the base branch into the working branch, resolves the conflicts by reading both sides' intent, verifies, and never pushes. No hook, no gate — it runs when you ask |
 | [temper](plugins/temper/) | Review | Calls out large or critical-path commits and unreviewed pushes, unbudgeted and on their own; `/critique-pr` reviews a whole PR before merge |
 | [cairn](plugins/cairn/) | Ship | Nudges toward `/draft-commit`, `/draft-pr`, and `/draft-changelog` at every git boundary; `/draft-pr --apply` pushes the description to the PR |
+| [murmuration](plugins/murmuration/) | Swarm | `/flock-next` turns the top ready plan file into a headless coding session in its own worktree — the session commits, the wrapper pushes and opens the PR; `/flock-status` reports the flock, parking notes and all. The `swarm-shepherd` skill supervises: intake, launch, the status mirror, the digest, close-out. No hook, no gate — it runs when you ask |
 | [trellis](plugins/trellis/) | Setup | `/draft-config` surveys the repo and writes the config the other five read. No hook, no gate — it runs when you ask |
 
-And underneath all six, the part that is useful with no gates installed at all:
+And underneath all seven, the part that is useful with no gates installed at all:
 **[one declarative place where a repo says how to test, lint, typecheck and build
 itself](#configuration)** — per toolchain in a monorepo, with per-key provenance, behind
 a direnv-style content-hash [trust boundary](#trust). `aether check` is the single point

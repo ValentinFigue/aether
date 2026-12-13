@@ -283,6 +283,38 @@ argument-hint: "[--base=<branch>] [--rebase] [--dry-run] [--abort] [--off]"
 EOF
 }
 
+fm_flock_status() { cat <<'EOF'
+---
+name: flock-status
+description: >
+  Report on the flock — every queue item, every session, and the two
+  warnings that need a human (murmuration). Use when the user asks for a
+  swarm status, what is running, what was quarantined, or why an item was
+  parked. Reads only local state and never writes. Do not use to launch an
+  item (flock-next) or to draft a PR (draft-pr).
+user-invocable: true
+argument-hint: "[--off]"
+---
+
+EOF
+}
+
+fm_flock_next() { cat <<'EOF'
+---
+name: flock-next
+description: >
+  Launch the next swarm session — turn the top ready queue plan file into a
+  headless coding session in its own worktree (murmuration). Use when the
+  user asks to start, launch, or kick off the next swarm item. The session
+  commits; the launcher — not the session — pushes the branch and opens the
+  PR on a clean exit. Do not use to report on the flock (flock-status).
+user-invocable: true
+argument-hint: "[--dry-run] [--slug=<slug>] [--session-command=<cmd>]"
+---
+
+EOF
+}
+
 fm_bonsai_first() { cat <<'EOF'
 ---
 name: bonsai-first
@@ -315,11 +347,18 @@ command_skill watch-pr       plugins/cairn/.claude/commands/watch-pr.md
 command_skill critique-plan  plugins/whetstone/.claude/commands/critique-plan.md "$PATCH_PLAN"
 command_skill draft-config   plugins/trellis/.claude/commands/draft-config.md
 command_skill sync-main       plugins/splice/.claude/commands/sync-main.md
+command_skill flock-status   plugins/murmuration/.claude/commands/flock-status.md
+command_skill flock-next     plugins/murmuration/.claude/commands/flock-next.md
 
 # sync-docs already ships as a portable skill — body and frontmatter are one
 # file, so the generated copy is a plain copy.
 mkdir -p "$SK/sync-docs"
 cp plugins/temper/skills/sync-docs/SKILL.md "$SK/sync-docs/SKILL.md"
+
+# swarm-shepherd is the same: one file, written agent-neutral at the source
+# (it must never name the plugin, so no port patches apply), copied verbatim.
+mkdir -p "$SK/swarm-shepherd"
+cp plugins/murmuration/skills/swarm-shepherd/SKILL.md "$SK/swarm-shepherd/SKILL.md"
 
 # bonsai-first: body shared with the Claude skill; only the frontmatter differs
 # (the Claude one pins allowed-tools to the bonsai MCP tools, which do not

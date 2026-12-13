@@ -26,7 +26,7 @@ AETHER_SKILLS_OUT="$OUT/skills" bash "$REPO/scripts/build-skills.sh" >/dev/null
 # ── Inventory ────────────────────────────────────────────────────────────────
 
 count=$(find "$OUT/skills" -name SKILL.md | wc -l | tr -d ' ')
-assert_eq "14" "$count" "all fourteen skills are generated"
+assert_eq "17" "$count" "all seventeen skills are generated"
 
 missing=""
 for f in "$OUT"/skills/*/SKILL.md; do
@@ -80,11 +80,11 @@ assert_eq "" "$residue" "no \$ARGUMENTS placeholders survive the port"
 invocable=""
 for s in draft-commit draft-pr draft-changelog draft-summary \
          critique-diff critique-pr critique-plan interview-pr address-pr \
-         watch-pr draft-config sync-main; do
+         watch-pr draft-config sync-main flock-status flock-next; do
   grep -q '^user-invocable: true' "$OUT/skills/$s/SKILL.md" \
     || invocable="$invocable $s"
 done
-assert_eq "" "$invocable" "all twelve commands stay user-invocable"
+assert_eq "" "$invocable" "all fourteen commands stay user-invocable"
 
 # On Claude Code the hooks make these calls safe to assume; elsewhere the CLI
 # may be absent, so the generated text must degrade instead of failing.

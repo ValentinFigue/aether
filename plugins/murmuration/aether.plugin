@@ -1,0 +1,69 @@
+# murmuration — plugin manifest
+#
+# A flock of starlings moving as one: many coding agents, one direction. The
+# committed plan files under .aether/swarm/queue are the queue; the CLI turns
+# the top ready one into a headless session in its own worktree and reports
+# on every session. Two commands, one CLI, one skill, no hooks — a swarm that
+# already has review checkpoints needs a launcher and a mirror, not a gate.
+#
+# Writers are split by construction: the supervisor writes queue files, the
+# session writes code and commits, and only the wrapper writes state, pushes
+# branches and opens PRs. The session cannot push even if it tries — its
+# agent profile denies `git push` and `gh pr` at the tool layer.
+
+name: murmuration
+description: Run a supervised flock of coding agents on a queue of plan files
+stage: swarm
+scopes: local global
+config_section: murmuration
+
+# ── Slash commands ───────────────────────────────────────────────────────────
+commands: flock-next.md flock-status.md
+
+# ── Skills ────────────────────────────────────────────────────────────────────
+# The supervisor skill ships here too, agent-neutral: the deployed text never
+# names this plugin, so it reads the same wherever the connectors exist.
+skills: swarm-shepherd
+
+# ── CLI ──────────────────────────────────────────────────────────────────────
+# Global only, like cairn: the wrapper is a user-level tool, and a per-project
+# copy in .bin would survive a suite uninstall that tidies an empty .bin.
+cli: murmuration
+cli.strategy: copy
+cli.scopes: global
+
+# ── settings.json ────────────────────────────────────────────────────────────
+permissions: Bash Read Write
+
+# ── Config schema ────────────────────────────────────────────────────────────
+config.enabled.default: true
+config.enabled.type: bool
+config.enabled.doc: Whether /flock-next and /flock-status run at all
+config.enabled.used_by: /flock-next /flock-status
+
+config.queue.default: dir
+config.queue.type: enum:dir,linear
+config.queue.doc: Queue backend — the committed plan files under queue_dir in v1; linear is reserved for the multi-user flip and reads as unsupported until then
+config.queue.used_by: /flock-next /flock-status
+
+config.max_parallel.default: 2
+config.max_parallel.type: int
+config.max_parallel.doc: Concurrent running sessions flock-next allows before it refuses
+config.max_parallel.used_by: /flock-next /flock-status
+
+config.budget_minutes.default: 90
+config.budget_minutes.type: int
+config.budget_minutes.doc: Wall-clock per item enforced by the headless session's own time limit; a queue file's budget_minutes header overrides it
+config.budget_minutes.used_by: /flock-next /flock-status
+
+config.price.default: 5
+config.price.doc: Max spend per item in dollars enforced by the headless session's own price limit; a queue file's price header overrides it
+config.price.used_by: /flock-next /flock-status
+
+config.branch_prefix.default: swarm/
+config.branch_prefix.doc: Branch namespace for swarm items — asserted before any push
+config.branch_prefix.used_by: /flock-next /flock-status
+
+config.warmup_command.default:
+config.warmup_command.doc: Command run once per worktree before the session starts (deps warm-up) — the budget clock starts after it, so first-sync slowness never eats the budget
+config.warmup_command.used_by: /flock-next

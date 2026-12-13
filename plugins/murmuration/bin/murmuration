@@ -349,7 +349,8 @@ _post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> 
     return 0
   fi
 
-  # The PR: title from PLAN.md's first heading, body from the session's
+  # The PR is a draft: a swarm item is never merge-ready before the human
+  # gate. Title from PLAN.md's first heading, body from the session's
   # PR_BODY.md. A PR that cannot be opened is still a done item — the branch
   # is pushed — but the note says what is missing.
   local title body
@@ -361,7 +362,7 @@ _post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> 
     body="$rund/pr-body-fallback.md"
   fi
   if command -v gh >/dev/null 2>&1 \
-    && gh pr create --title "$title" --body-file "$body" --head "$branch" >>"$rund/log.txt" 2>&1; then
+    && gh pr create --draft --title "$title" --body-file "$body" --head "$branch" >>"$rund/log.txt" 2>&1; then
     printf 'done|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget" > "$sdir/$slug"
   else
     { printf 'done|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget"

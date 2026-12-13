@@ -212,6 +212,25 @@ murm "$FIXTURE" prune
 assert_contains "$OUT" "removed" "prune removes the done item's worktree"
 [ -d "$WT" ] && fail "prune removed the worktree" || pass "prune removed the worktree"
 
+# With gh available, the wrapper opens the PR as a draft.
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" drafted "true" "cluster-d"
+GHDIR="$(mktemp -d)"; GHLOG="$GHDIR/gh.log"
+printf '#!/bin/bash\nprintf "%%s\\n" "$@" >> "%s"\n' "$GHLOG" > "$GHDIR/gh"
+chmod +x "$GHDIR/gh"
+HP="$(mktemp -d)"
+(cd "$FIXTURE" && env HOME="$HP" PATH="$GHDIR:$MINPATH" FAKE_COMMIT=1 "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
+wait_state "$FIXTURE" drafted done
+grep -qx -- "--draft" "$GHLOG" && pass "the PR is opened as a draft" \
+  || fail "the PR is opened as a draft" "gh arguments: $(tr '\n' ' ' < "$GHLOG")"
+grep -qx -- "swarm/drafted" "$GHLOG" && pass "the PR targets the swarm branch" \
+  || fail "the PR targets the swarm branch" "gh arguments: $(tr '\n' ' ' < "$GHLOG")"
+head -1 "$FIXTURE/.aether/swarm/state/drafted" | grep -q '^done|' && [ "$(wc -l < "$FIXTURE/.aether/swarm/state/drafted" | tr -d ' ')" -eq 1 ] \
+  && pass "an opened PR leaves no note on the done state" \
+  || fail "an opened PR leaves no note on the done state" "$(cat "$FIXTURE/.aether/swarm/state/drafted")"
+
+
 # Verify red on a clean exit → quarantined, worktree torn down.
 make_fixture
 make_fake_session

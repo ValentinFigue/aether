@@ -273,9 +273,39 @@ _install_profile() {
 # launcher's subshell after the session exits:
 #   clean exit + verify green → assert the branch, push, open the PR, done
 #   anything else              → parking note, quarantined, teardown
+_quarantine() { # <slug> <branch> <worktree> <started> <budget> <rundir> <why>
+  local slug="$1" branch="$2" wt="$3" started="$4" budget="$5" rund="$6" why="$7"
+  local sdir cost where kept=""
+  sdir="$(_sdir)"
+
+  # The parking note's evidence is collected before the teardown clears the
+  # launcher's own copies of it.
+  cost="$(sed -n 's/.*"cost_usd": *\([0-9.]*\).*/cost: $\1/p' "$rund/export.json" 2>/dev/null | sed -n '1p')"
+  where="$(sed -n '/^## Where this stands/,$p' "$wt/PR_BODY.md" 2>/dev/null | head -8)"
+
+  # Fail closed on unsaved work: `git worktree remove` refuses a dirty
+  # worktree, and the session's commits live on the branch in shared .git
+  # regardless — teardown loses nothing that was committed. The launcher's
+  # own copies (PLAN.md, PR_BODY.md — its content already extracted above)
+  # are not the session's work; clearing them is what makes the refusal
+  # mean "unsaved agent work", and only that.
+  rm -f "$wt/PLAN.md" "$wt/PR_BODY.md"
+  git worktree remove "$wt" 2>/dev/null || kept="worktree kept (it has uncommitted changes)"
+
+  # The state is written last, after the teardown it promises: whatever
+  # reads it may assume a quarantined item's worktree is gone — or that the
+  # note says why it was kept. Writing it earlier let a report (or a test)
+  # observe `quarantined` while the worktree still stood.
+  { printf 'quarantined|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget"
+    printf '%s\n' "$why"
+    [ -n "$cost" ] && printf '%s\n' "$cost"
+    [ -n "$where" ] && printf '%s\n' "$where"
+    [ -n "$kept" ] && printf '%s\n' "$kept"
+  } > "$sdir/$slug"
+}
+
 _post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> <budget>
   local slug="$1" branch="$2" wt="$3" rund="$4" verify="$5" rc="$6" started="$7" budget="$8"
-  local sdir; sdir="$(_sdir)"
 
   # Kill-list: stray dev servers the session left behind are a known leak, and
   # the worktree path scopes the match to this item's processes only.
@@ -299,20 +329,7 @@ _post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> 
   fi
 
   if [ -n "$why" ]; then
-    { printf 'quarantined|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget"
-      printf '%s\n' "$why"
-      [ -f "$rund/export.json" ] && sed -n 's/.*"cost_usd": *\([0-9.]*\).*/cost: $\1/p' "$rund/export.json" | sed -n '1p'
-      [ -f "$wt/PR_BODY.md" ] && sed -n '/^## Where this stands/,$p' "$wt/PR_BODY.md" | head -8
-    } > "$sdir/$slug"
-    # Fail closed on unsaved work: `git worktree remove` refuses a dirty
-    # worktree, and the session's commits live on the branch in shared .git
-    # regardless — teardown loses nothing that was committed. The launcher's
-    # own copies (PLAN.md, PR_BODY.md — its content already extracted above)
-    # are not the session's work; clearing them is what makes the refusal
-    # mean "unsaved agent work", and only that.
-    rm -f "$wt/PLAN.md" "$wt/PR_BODY.md"
-    git worktree remove "$wt" 2>/dev/null \
-      || printf 'worktree kept (it has uncommitted changes)\n' >> "$sdir/$slug"
+    _quarantine "$slug" "$branch" "$wt" "$started" "$budget" "$rund" "$why"
     return 0
   fi
 
@@ -321,18 +338,14 @@ _post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> 
   local cur
   cur="$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null)"
   if [ "$cur" != "$branch" ]; then
-    { printf 'quarantined|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget"
-      printf 'session left HEAD on %s, not %s\n' "$cur" "$branch"
-    } > "$sdir/$slug"
-    git worktree remove "$wt" 2>/dev/null || true
+    _quarantine "$slug" "$branch" "$wt" "$started" "$budget" "$rund" \
+      "session left HEAD on ${cur:-unknown}, not $branch"
     return 0
   fi
 
   if ! git -C "$wt" push -u origin "$branch" >>"$rund/log.txt" 2>&1; then
-    { printf 'quarantined|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget"
-      printf 'push failed — see %s/log.txt\n' "$rund"
-    } > "$sdir/$slug"
-    git worktree remove "$wt" 2>/dev/null || true
+    _quarantine "$slug" "$branch" "$wt" "$started" "$budget" "$rund" \
+      "push failed — see $rund/log.txt"
     return 0
   fi
 

@@ -16,7 +16,7 @@ number. Their individual histories are preserved under
   `.aether/swarm/queue/` (written once by the supervisor); `flock-next` turns the top ready one into a headless coding
   session in its own worktree, paying the known one-time costs (deps warm-up, the commit-signing probe) before the
   budget clock starts. Writers are split by construction: the session writes code and commits, only the wrapper
-  pushes branches and opens PRs, and the session's `swarm-worker` agent profile denies `git push` and `gh pr` at the
+  pushes branches and opens draft PRs, and the session's `swarm-worker` agent profile denies `git push` and `gh pr` at the
   tool layer — `--auto-approve` is never passed, because a full bypass retires the resolver that enforces the
   denylist. Sessions are bounded by the CLI's own time limit and price cap; on expiry, a red verify, or an early stop,
   the item is quarantined with a parking note (stop reason, cost, the session's own where-this-stands) and its

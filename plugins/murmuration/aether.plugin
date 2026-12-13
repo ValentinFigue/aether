@@ -46,21 +46,6 @@ config.queue.type: enum:dir,linear
 config.queue.doc: Queue backend — the committed plan files under queue_dir in v1; linear is reserved for the multi-user flip and reads as unsupported until then
 config.queue.used_by: /flock-next /flock-status
 
-config.queue_dir.default: .aether/swarm/queue
-config.queue_dir.type: path
-config.queue_dir.doc: Committed, write-once plan files, one per item — intake lands them in one PR per batch
-config.queue_dir.used_by: /flock-next /flock-status
-
-config.state_dir.default: .aether/swarm/state
-config.state_dir.type: path
-config.state_dir.doc: Plugin-owned, gitignored session state — state|branch|worktree|pid|started_epoch|budget_minutes, parking note on the lines below
-config.state_dir.used_by: /flock-next /flock-status
-
-config.runs_dir.default: .aether/swarm/runs
-config.runs_dir.type: path
-config.runs_dir.doc: Plugin-owned, gitignored per-item run artifacts — handoff.md, log.txt, the headless session's export.json
-config.runs_dir.used_by: /flock-next /flock-status
-
 config.max_parallel.default: 2
 config.max_parallel.type: int
 config.max_parallel.doc: Concurrent running sessions flock-next allows before it refuses
@@ -79,19 +64,6 @@ config.branch_prefix.default: swarm/
 config.branch_prefix.doc: Branch namespace for swarm items — asserted before any push
 config.branch_prefix.used_by: /flock-next /flock-status
 
-config.acceptance_runs.default: 10
-config.acceptance_runs.type: int
-config.acceptance_runs.doc: Consecutive green runs of the verify command that mean done — the target the queue file's plan states
-config.acceptance_runs.used_by: /flock-next
-
 config.warmup_command.default:
 config.warmup_command.doc: Command run once per worktree before the session starts (deps warm-up) — the budget clock starts after it, so first-sync slowness never eats the budget
 config.warmup_command.used_by: /flock-next
-
-config.session_command.default: vibe
-config.session_command.doc: The headless coding-agent binary next launches per item (vibe); overridden by its --session-command flag
-config.session_command.used_by: /flock-next
-
-config.worktree_root.default: ..
-config.worktree_root.doc: Directory worktrees are created under, as worktree_root/<repo>-<slug>
-config.worktree_root.used_by: /flock-next

@@ -64,7 +64,8 @@ session's export, the cost, and the session's own where-this-stands section.
 wrapper subshell owns everything after the session exits:
 
 - **exit 0 + verify green** → assert the branch is `<prefix><slug>`, push it,
-  open the PR from the session's `PR_BODY.md`, mark the item `done`.
+  open a **draft** PR from the session's `PR_BODY.md` (a swarm item is never
+  merge-ready before the human gate), mark the item `done`.
 - **exit 0 + verify red, or the session stopped early (time or price limit,
   exit 3)** → write the parking note, mark the item `quarantined`, tear the
   worktree down. A quarantined item is a bounded result, not a failure.
@@ -96,20 +97,24 @@ vibe --workdir "<worktree>" --trust \
 ```
 
 The wrapper pays the known one-time costs before the clock starts: the worktree
-(`worktree_root/<repo>-<slug>`), the copied plan file as `PLAN.md`, the
-configured `warmup_command` (deps sync), and a commit-signing check — if a
+(a sibling of the repo, `<repo>-<slug>`), the copied plan file as `PLAN.md`,
+the configured `warmup_command` (deps sync), and a commit-signing check — if a
 signed commit fails in the worktree (agent keyring unreachable headless),
 signing is disabled in that worktree's local git config only. The budget
-measures the session, not the setup.
+measures the session, not the setup. A dev server the session leaves running
+is not killed: the wrapper only owns the session, and a match on the worktree
+path would also hit an editor opened on it.
 
 ## Config
 
-All keys live under `[murmuration]` (see the manifest for the full schema
-with defaults): `queue` (`dir` in v1; `linear` is reserved for the multi-user
-flip and reads as unsupported), `queue_dir`, `state_dir`, `runs_dir`,
-`max_parallel`, `budget_minutes`, `price`, `branch_prefix`,
-`acceptance_runs`, `warmup_command`, `worktree_root`. Everything degrades to
-the documented defaults without the aether CLI.
+Seven keys live under `[murmuration]` (see the manifest for the full schema
+with defaults): `enabled`, `queue` (`dir` in v1; `linear` is reserved for the
+multi-user flip and reads as unsupported), `max_parallel`, `budget_minutes`,
+`price`, `branch_prefix` and `warmup_command`. Everything degrades to the
+documented defaults without the aether CLI. The swarm's directories are not
+settings: the queue is `.aether/swarm/queue/` (committed), state and runs are
+`.aether/swarm/state/` and `.aether/swarm/runs/` (gitignored), all relative to
+the repo root.
 
 ## The supervisor
 

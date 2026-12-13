@@ -198,6 +198,7 @@ git -C "$FIXTURE-origin.git" rev-parse --verify -q refs/heads/swarm/happy >/dev/
   || fail "the wrapper pushed the branch to origin"
 assert_contains "$(cat "$FIXTURE/.aether/swarm/state/happy")" "pushed, but the PR could not be opened" \
   "without gh, the done note says what is missing"
+
 [ -f "$HP/.vibe/agents/swarm-worker.toml" ] \
   && pass "the launcher installs the session profile on first use" \
   || fail "the launcher installs the session profile on first use"
@@ -229,7 +230,6 @@ grep -qx -- "swarm/drafted" "$GHLOG" && pass "the PR targets the swarm branch" \
 head -1 "$FIXTURE/.aether/swarm/state/drafted" | grep -q '^done|' && [ "$(wc -l < "$FIXTURE/.aether/swarm/state/drafted" | tr -d ' ')" -eq 1 ] \
   && pass "an opened PR leaves no note on the done state" \
   || fail "an opened PR leaves no note on the done state" "$(cat "$FIXTURE/.aether/swarm/state/drafted")"
-
 
 # Verify red on a clean exit → quarantined, worktree torn down.
 make_fixture

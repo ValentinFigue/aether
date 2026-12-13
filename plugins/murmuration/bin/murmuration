@@ -43,11 +43,12 @@ _cfg() { # _cfg <key> <fallback>
   [ -n "$v" ] && printf '%s' "$v" || printf '%s' "$2"
 }
 
-# Queue and state locations resolve against the repo root, never the CWD —
-# the launcher and the report must agree on the flock wherever they run from.
-_qdir() { printf '%s/%s' "$(_root)" "$(_cfg queue_dir .aether/swarm/queue)"; }
-_sdir() { printf '%s/%s' "$(_root)" "$(_cfg state_dir .aether/swarm/state)"; }
-_rdir() { printf '%s/%s' "$(_root)" "$(_cfg runs_dir .aether/swarm/runs)"; }
+# The swarm's three directories are a contract, not a setting: the queue is
+# committed, state and runs are gitignored, and every side finds them at the
+# same place relative to the repo root — never the CWD.
+_qdir() { printf '%s/.aether/swarm/queue' "$(_root)"; }
+_sdir() { printf '%s/.aether/swarm/state' "$(_root)"; }
+_rdir() { printf '%s/.aether/swarm/runs' "$(_root)"; }
 
 # ── Queue plan files ─────────────────────────────────────────────────────────
 # One write-once .md per item: a header block (verify:, budget_minutes:,
@@ -112,7 +113,7 @@ _cmd_status() {
   local pause=0
 
   printf 'flock — %s\n' "$(basename "$(_root)")"
-  [ -d "$qdir" ] || printf '  (no queue directory yet — intake lands plan files in %s)\n' "$(_cfg queue_dir .aether/swarm/queue)"
+  [ -d "$qdir" ] || printf '  (no queue directory yet — intake lands plan files in .aether/swarm/queue)\n'
 
   # Sessions, newest first — the freshest item is the one a human scans for.
   while IFS= read -r slug; do
@@ -184,17 +185,8 @@ _cmd_status() {
 
 _ready_first() { _ready_slugs | sed -n '1p'; }
 
-_worktree_path() { # worktree_root resolves against the repo, never the CWD
-  local wr p
-  wr="$(_cfg worktree_root ..)"
-  case "$wr" in
-    /*) p="$wr" ;;
-    *) p="$(_root)/$wr" ;;
-  esac
-  # Normalize: a literal `../repo-slug` in the state file and the kill-list
-  # pattern must be the real path, not one that survives on `..` remaining.
-  p="$(cd "$p" && pwd)"
-  printf '%s/%s-%s' "$p" "$(basename "$(_root)")" "$1"
+_worktree_path() { # a sibling of the repo: <repo>-<slug>
+  printf '%s/%s-%s' "$(cd "$(_root)/.." && pwd)" "$(basename "$(_root)")" "$1"
 }
 
 # The session policy, embedded here as its single source — the engine installs
@@ -307,10 +299,6 @@ _quarantine() { # <slug> <branch> <worktree> <started> <budget> <rundir> <why>
 _post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> <budget>
   local slug="$1" branch="$2" wt="$3" rund="$4" verify="$5" rc="$6" started="$7" budget="$8"
 
-  # Kill-list: stray dev servers the session left behind are a known leak, and
-  # the worktree path scopes the match to this item's processes only.
-  pkill -TERM -f "$wt" 2>/dev/null || true
-
   local why=""
   if [ "$rc" -eq 3 ]; then
     why="stopped at the time or price limit"
@@ -421,7 +409,7 @@ _cmd_next() {
   [ -n "$budget" ] || budget="$(_cfg budget_minutes 90)"
   price="$(_qheader "$slug" price)"
   [ -n "$price" ] || price="$(_cfg price 5)"
-  [ -n "$session_cmd" ] || session_cmd="$(_cfg session_command vibe)"
+  [ -n "$session_cmd" ] || session_cmd=vibe
   # Refuse before anything is created: a malformed header would otherwise break
   # the launch arithmetic with a worktree already on disk.
   case "$budget" in *[!0-9]*) _die "budget_minutes is not a whole number: $budget" ;; esac
@@ -453,32 +441,29 @@ _cmd_next() {
   fi
 
   # Commit signing: agent keyrings are routinely unreachable from a headless
-  # subprocess — probe with an empty commit, drop it again, and if signing
-  # fails disable it in this worktree's local config only.
+  # subprocess. One trial commit; if it fails, signing is disabled in this
+  # worktree's local config only. The trial commit is dropped again.
+  local probe=0
   if [ "$(git -C "$worktree" config commit.gpgsign 2>/dev/null)" = true ]; then
+    probe=1
     if ! git -C "$worktree" commit --allow-empty -q -m "swarm: signing probe" 2>/dev/null; then
       git -C "$worktree" config commit.gpgsign false
-      if git -C "$worktree" commit --allow-empty -q -m "swarm: signing probe" 2>/dev/null; then
-        printf 'signing: agent keyring unreachable headless — commit signing disabled in this worktree only\n'
-      else
-        git worktree remove --force "$worktree" 2>/dev/null || true
-        _die "cannot produce a commit in $worktree even with signing off"
-      fi
-      git -C "$worktree" reset -q --soft HEAD~1 2>/dev/null || true
-    else
-      git -C "$worktree" reset -q --soft HEAD~1
+      git -C "$worktree" commit --allow-empty -q -m "swarm: signing probe" 2>/dev/null \
+        || { git worktree remove --force "$worktree" 2>/dev/null || true
+             _die "cannot produce a commit in $worktree even with signing off"; }
+      printf 'signing: agent keyring unreachable headless — commit signing disabled in this worktree only\n'
     fi
+    git -C "$worktree" reset -q --soft HEAD~1
   fi
 
   _install_profile || { git worktree remove "$worktree" 2>/dev/null || true; return 0; }
 
   local rund; rund="$rdir/$slug"
   mkdir -p "$rund"
-  local runs; runs="$(_cfg acceptance_runs 10)"
   cat > "$rund/handoff.md" <<EOF
 Read PLAN.md and implement it step by step.
 You may commit to this branch. You cannot push or open PRs — the launcher does that when you finish.
-Done means PLAN.md's verify command passes $runs consecutive runs.
+Done means PLAN.md's verify command passes the number of consecutive runs PLAN.md states.
 Write a PR_BODY.md summarizing the change before you finish.
 If you stop before done, append a section "## Where this stands" to PR_BODY.md with what you tried and your best hypothesis.
 EOF

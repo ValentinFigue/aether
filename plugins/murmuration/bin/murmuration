@@ -110,6 +110,18 @@ _state_write() { # _state_write <slug> <state|branch|worktree|pid|started_epoch|
   cat >> "$f"
 }
 
+# ── Generation token ─────────────────────────────────────────────────────────
+# A quarantined session that survives its teardown must not keep writing
+# once retry has replaced it — two writers on one item is the write-once
+# contract broken in silence, and the only witness is the session being
+# written over. Each launch mints a token; the handoff tells the session to
+# re-read it and stand down when it no longer matches what it first read.
+# Best effort by nature — it depends on the agent obeying the handoff — and
+# the quarantine's process-group kill covers the processes it misses.
+_gen_write() { # _gen_write <slug>
+  printf '%s\n' "$(date +%s).$$.$RANDOM" > "$(_sdir)/$1.gen"
+}
+
 _slugs_in_state() { # prints one slug per line, newest session first
   local d="$(_sdir)"
   [ -d "$d" ] || return 0
@@ -429,6 +441,10 @@ _post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> 
     printf 'Swarm item %s — see PLAN.md.\n' "$slug" > "$rund/pr-body-fallback.md"
     body="$rund/pr-body-fallback.md"
   fi
+  # The item is done whichever way the PR opens; the generation token has no
+  # successor to guard — and a lingering replaced session re-reading an
+  # absent token stands down too.
+  rm -f "$sdir/$slug.gen"
   if command -v gh >/dev/null 2>&1 \
     && gh pr create --draft --title "$title" --body-file "$body" --head "$branch" >>"$rund/log.txt" 2>&1; then
     printf 'done|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget" > "$sdir/$slug"
@@ -627,6 +643,7 @@ You may commit to this branch. You cannot push or open PRs — the launcher does
 Done means PLAN.md's verify command passes the number of consecutive runs PLAN.md states.
 Write a PR_BODY.md summarizing the change before you finish.
 If you stop before done, append a section "## Where this stands" to PR_BODY.md with what you tried and your best hypothesis.
+Your generation token is the first line of $(_sdir)/$slug.gen — read it now, and again before every commit and every few minutes of work. If it no longer matches what you first read, a newer session has replaced you: stop immediately, write nothing more, and exit 0.
 EOF
 
   local started; started=$(date +%s)
@@ -649,6 +666,7 @@ EOF
       sleep 0.1
     done
     printf 'running|%s|%s|%s|%s|%s\n' "$branch" "$worktree" "$self" "$started" "$budget" > "$sdir/$slug"
+    _gen_write "$slug"
     "$session_cmd" --workdir "$worktree" --trust \
       --prompt-file "$rund/handoff.md" \
       --agent swarm-worker \
@@ -740,9 +758,12 @@ _cmd_retry() { # <slug> [--session-command=<cmd>]
     fi
   fi
 
-  # Validated: archive the note, drop the branch, hand the item back to the
+  # Validated: mint the new generation first, so the replaced session stands
+  # down during the launch prep (worktree, warm-up, signing) rather than after
+  # it — then archive the note, drop the branch, hand the item back to the
   # launch path. The archived note keeps the quarantine's evidence for the
   # campaign's lifetime.
+  _gen_write "$slug"
   mkdir -p "$sdir/parking"
   mv "$sdir/$slug" "$sdir/parking/$slug-$(date +%s)"
   git show-ref --verify --quiet "refs/heads/$branch" && git branch -d "$branch" >/dev/null

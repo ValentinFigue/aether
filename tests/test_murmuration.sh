@@ -249,6 +249,13 @@ queue_file "$FIXTURE" live-one "true" "cluster-l"
 HP="$(mktemp -d)"
 (cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" FAKE_SLEEP=3 "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
 wait_state "$FIXTURE" live-one running
+assert_contains "$(cat "$FIXTURE/.aether/swarm/runs/live-one/handoff.md")" \
+  "$FIXTURE/.aether/swarm/state/live-one.gen" "the handoff points at the generation token"
+assert_contains "$(cat "$FIXTURE/.aether/swarm/runs/live-one/handoff.md")" \
+  "a newer session has replaced you" "the handoff teaches the stand-down"
+[ -f "$FIXTURE/.aether/swarm/state/live-one.gen" ] \
+  && pass "a launched item has a generation token" \
+  || fail "a launched item has a generation token"
 murm "$FIXTURE" status
 assert_exit 0 $? "status renders cleanly with a live session"
 assert_contains "$OUT" "live-one" "a live session appears in the flock"
@@ -258,6 +265,9 @@ else
   pass "a live session reads as running, not STALE"
 fi
 wait_state "$FIXTURE" live-one done
+[ ! -f "$FIXTURE/.aether/swarm/state/live-one.gen" ] \
+  && pass "a done item's generation token is removed" \
+  || fail "a done item's generation token is removed"
 
 # A default `vibe` lacking the launcher's flags is refused up front — not
 # launched and quarantined with an argparse error nobody connects to the
@@ -437,6 +447,9 @@ wait_state "$FIXTURE" rc-two quarantined
 assert_contains "$(cat "$FIXTURE/.aether/swarm/state/rc-two")" "session exited with status 2" "a status-2 exit quarantines with the reason"
 assert_contains "$(cat "$FIXTURE/.aether/swarm/state/rc-two")" "last lines of" "the parking note announces its log tail"
 assert_contains "$(cat "$FIXTURE/.aether/swarm/state/rc-two")" "fake-session stdout line" "the log tail carries the session's own output"
+[ -f "$FIXTURE/.aether/swarm/state/rc-two.gen" ] \
+  && pass "a quarantined item keeps its generation token (a retry must differ)" \
+  || fail "a quarantined item keeps its generation token (a retry must differ)"
 murm "$FIXTURE" status
 assert_contains "$OUT" "fake-session stdout line" "status renders the log tail with the note"
 
@@ -449,6 +462,7 @@ queue_file "$FIXTURE" retry-me "true" "cluster-y"
 HP="$(mktemp -d)"
 (cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" FAKE_RC=2 "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
 wait_state "$FIXTURE" retry-me quarantined
+GEN_BEFORE="$(cat "$FIXTURE/.aether/swarm/state/retry-me.gen")"
 OUT="$(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" "$MURM" retry retry-me --session-command="$FAKE" 2>&1)"
 assert_exit 0 $? "retry accepts a quarantined item"
 assert_contains "$OUT" "retrying retry-me" "retry announces what it does"
@@ -458,6 +472,15 @@ assert_contains "$(cat "$FIXTURE/.aether/swarm/state/retry-me")" "done|swarm/ret
 ls "$FIXTURE/.aether/swarm/state/parking/" | grep -q '^retry-me-' \
   && pass "the parking note is archived under state/parking/" \
   || fail "the parking note is archived under state/parking/"
+GEN_AFTER=""
+for i in $(seq 1 100); do
+  GEN_AFTER="$(cat "$FIXTURE/.aether/swarm/state/retry-me.gen" 2>/dev/null)"
+  [ -n "$GEN_AFTER" ] && [ "$GEN_AFTER" != "$GEN_BEFORE" ] && break
+  sleep 0.1
+done
+[ "$GEN_AFTER" != "$GEN_BEFORE" ] \
+  && pass "retry mints a new generation token" \
+  || fail "retry mints a new generation token" "before=$GEN_BEFORE after=$GEN_AFTER"
 grep -q "session exited with status 2" "$FIXTURE/.aether/swarm/state/parking/"retry-me-* \
   && pass "the archived note keeps the quarantine evidence" \
   || fail "the archived note keeps the quarantine evidence"

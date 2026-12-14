@@ -62,7 +62,16 @@ state|branch|worktree|pid|started_epoch|budget_minutes
 
 with state ∈ `running | quarantined | done`. The lines below are a free-form
 parking note, written when an item is quarantined: stop reason from the
-session's export, the cost, and the session's own where-this-stands section.
+session's export, the cost, the session's own where-this-stands section, and
+the last lines of the session log.
+
+Alongside the state file sits `<slug>.gen`, the generation token: minted at
+every launch, re-minted by `retry` before it cleans up, removed when the item
+is `done`. It is how a quarantined session that survived its teardown knows
+it has been replaced — the handoff tells the session to re-read it before
+every commit, and to stand down the moment it no longer matches what it
+first read. Two writers on one item is the write-once contract broken in
+silence; the token makes the loser retire on its own.
 
 ## The exit contract
 
@@ -158,6 +167,10 @@ never probed: this contract is its guarantee.
 - **Budget**: `--time-limit` must be honored, and a TERM must reach the
   program's children — the wrapper's watchdog is only a backstop (TERM at the
   budget, KILL after a grace period, best-effort down the process tree).
+- **Generation**: the handoff names the item's `.aether/swarm/state/<slug>.gen`
+  file — read it before every commit and every few minutes; if it no longer
+  matches what you first read, a newer session has replaced you: stop, write
+  nothing more, exit 0.
 - **Verify**: after a clean exit the wrapper re-runs the queue file's
   `verify:` command in `bash -c` from the worktree; its output is discarded,
   its exit code decides `done` or quarantined.

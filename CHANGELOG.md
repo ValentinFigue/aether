@@ -67,6 +67,14 @@ number. Their individual histories are preserved under
   contract, including the two clauses the watchdog added: honor `--time-limit`, and forward TERM
   to your children. Adapters are officially supported — that mechanism is what saved the
   reporting launch.
+- **murmuration: a generation token retires a replaced session** — observed in production: a
+  quarantined session that survived its worktree purge resumed the item in parallel with its
+  replacement, overwriting the replacement's files — two writers on one item, the write-once
+  contract broken in silence, invisible unless the replacement happens to report it. Every
+  launch now mints `.aether/swarm/state/<slug>.gen`; the handoff tells the session to re-read it
+  before every commit and stand down when it no longer matches. `retry` re-mints before it
+  cleans up (the old session retires during the launch prep, not after), and `done` removes the
+  token — a lingering session re-reading an absent token retires too.
 - **murmuration: a checkout wreck is no longer mistaken for a live worktree** — an interrupted
   `git worktree add` left a directory nothing registered, and the launcher's "worktree already
   exists" hid the difference between the two remedies (`prune` for a live one, `rm -rf` for a

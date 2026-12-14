@@ -65,6 +65,11 @@ if [ -n "$FAKE_COMMIT" ]; then
   git commit -qm "fix: the item"
 fi
 printf 'The fix.\n' > PR_BODY.md
+if [ -n "${FAKE_ADDALL:-}" ]; then
+  git add .
+  git commit -qm "add all"
+  git ls-files > "$od/ls-files"
+fi
 printf '{"outcome": "%s", "cost_usd": 0.42}\n' "${FAKE_OUTCOME:-finished}" > "$od/export.json"
 exit "${FAKE_RC:-0}"
 EOS
@@ -272,6 +277,29 @@ ps -p "$CHILD" >/dev/null 2>&1 \
   && pass "a done session's surviving children are spared" \
   || fail "a done session's surviving children are spared"
 kill "$CHILD" 2>/dev/null
+
+# The handoff files never land on the branch: two items that each commit
+# their own PR_BODY.md collide add/add at merge — the observed collision —
+# so the session's `git add .` skips them via a git exclude scoped to the
+# session's environment.
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" add-all "true" "cluster-a"
+HP="$(mktemp -d)"
+(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" FAKE_COMMIT=1 FAKE_ADDALL=1 "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
+wait_state "$FIXTURE" add-all done
+LS="$(cat "$FIXTURE/.aether/swarm/runs/add-all/ls-files")"
+assert_contains "$LS" "fix.txt" "the session's real work reaches the branch"
+case "$LS" in
+  *PR_BODY.md*|*PLAN.md*) fail "git add . skips the handoff files" "$(printf '%s' "$LS" | tr '\n' ' ')" ;;
+  *) pass "git add . skips the handoff files" ;;
+esac
+git -C "$FIXTURE-origin.git" show swarm/add-all:fix.txt >/dev/null 2>&1 \
+  && pass "the pushed branch carries the work, not the handoff" \
+  || fail "the pushed branch carries the work, not the handoff"
+git -C "$FIXTURE-origin.git" ls-tree --name-only swarm/add-all 2>/dev/null | grep -q "PR_BODY.md" \
+  && fail "the pushed branch is free of PR_BODY.md" "PR_BODY.md landed on origin" \
+  || pass "the pushed branch is free of PR_BODY.md"
 
 # A live session must not read STALE: the state records the wrapper subshell's
 # own PID ($BASHPID), not the parent's $$ — which exits right after `launched`

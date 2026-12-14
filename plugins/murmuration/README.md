@@ -124,7 +124,12 @@ The wrapper pays the known one-time costs before the clock starts: the worktree
 the configured `warmup_command` (deps sync), and a commit-signing check — if a
 signed commit fails in the worktree (agent keyring unreachable headless),
 signing is disabled in that worktree's local git config only. The budget
-measures the session, not the setup. The budget is also the wrapper's
+measures the session, not the setup. Neither `PLAN.md` nor the session's
+`PR_BODY.md` may land on the branch — two items that each commit their own
+`PR_BODY.md` collide add/add at merge — so the launcher hands the session a
+git exclude scoped to its own environment (`core.excludesFile` via
+`GIT_CONFIG_*`, git 2.31+), and the handoff says it outright: the PR body
+lives on GitHub. The budget is also the wrapper's
 guarantee, not the session CLI's promise: a background watchdog terminates a
 session that outlives its budget (TERM at the limit, KILL after a grace
 period, to the session's whole process group) even when the CLI ignores
@@ -168,6 +173,10 @@ never probed: this contract is its guarantee.
 - **Streams**: stdout and stderr are captured to `runs/<slug>/log.txt`; the
   parking note carries its last 10 lines, so end with the diagnosis, not the
   noise.
+- **Handoff files**: the environment carries a git exclude for `PLAN.md` and
+  `PR_BODY.md` (`core.excludesFile` via `GIT_CONFIG_*`, passed to your
+  process — adapters must hand the environment through). They never land on
+  the branch: two branches that each carry a `PR_BODY.md` collide at merge.
 - **Budget**: `--time-limit` must be honored, and a TERM must reach the
   program's children — the wrapper's watchdog is only a backstop, and it
   signals the whole process group (TERM at the budget, KILL after a grace

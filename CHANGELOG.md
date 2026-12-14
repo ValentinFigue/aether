@@ -85,6 +85,14 @@ number. Their individual histories are preserved under
   process-membership check against pgid reuse. The budget watchdog signals the group too,
   which reaches orphaned children the old parent-walk could not. The done path still kills
   nothing: a dev server left running by a finished session is a documented, accepted leak.
+- **murmuration: the handoff files never land on the branch** — the handoff told the session to
+  write `PR_BODY.md` and never said not to commit it, and on the reporting project two items did:
+  their branches collided add/add at merge (the supervisor had to remove the file from both). The
+  launcher now hands the session a git exclude scoped to its own environment
+  (`core.excludesFile` via git's `GIT_CONFIG_*` layer, 2.31+ — the per-worktree exclude git does
+  not read, the shared one would leak into the supervisor's checkout, and a worktree `.gitignore`
+  would itself land on the branch), covering `PLAN.md` too, and the handoff says it outright: the
+  PR body lives on GitHub.
 - **murmuration: a checkout wreck is no longer mistaken for a live worktree** — an interrupted
   `git worktree add` left a directory nothing registered, and the launcher's "worktree already
   exists" hid the difference between the two remedies (`prune` for a live one, `rm -rf` for a

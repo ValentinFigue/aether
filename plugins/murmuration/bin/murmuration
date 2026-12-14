@@ -648,8 +648,20 @@ You may commit to this branch. You cannot push or open PRs — the launcher does
 Done means PLAN.md's verify command passes the number of consecutive runs PLAN.md states.
 Write a PR_BODY.md summarizing the change before you finish.
 If you stop before done, append a section "## Where this stands" to PR_BODY.md with what you tried and your best hypothesis.
+Do not commit PLAN.md or PR_BODY.md: they are the launcher's handoff, git-excluded for you, and two branches that each carry a PR_BODY.md collide at merge — the PR body lives on GitHub.
 Your generation token is the first line of $(_sdir)/$slug.gen — read it now, and again before every commit and every few minutes of work. If it no longer matches what you first read, a newer session has replaced you: stop immediately, write nothing more, and exit 0.
 EOF
+
+  # The session's two handoff files must never land on the branch: two
+  # items that each commit their own PR_BODY.md collide add/add at merge,
+  # and PLAN.md duplicates a file the repo already tracks under
+  # .aether/swarm/queue. The exclude rides the session's environment
+  # (git's GIT_CONFIG_* layer, 2.31+; older gits ignore it in silence and
+  # the handoff line is the net): the per-worktree exclude git does not
+  # read, the shared info/exclude would leak into the supervisor's
+  # checkout, and a worktree .gitignore would itself land on the branch —
+  # the very collision this prevents.
+  printf 'PLAN.md\nPR_BODY.md\n' > "$rund/exclude"
 
   local started; started=$(date +%s)
   # The wrapper subshell owns the state file end to end — writing `running`
@@ -682,6 +694,8 @@ EOF
     # the notifications but corrupts wait's rc, which is the exit contract.
     (
     set -m
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile \
+      GIT_CONFIG_VALUE_0="$rund/exclude" \
     "$session_cmd" --workdir "$worktree" --trust \
       --prompt-file "$rund/handoff.md" \
       --agent swarm-worker \

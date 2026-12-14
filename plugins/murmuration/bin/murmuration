@@ -544,7 +544,7 @@ _launch() { # <slug> <session_cmd> <dry_run>
   branch="$(_cfg branch_prefix swarm/)$slug"
   worktree="$(_worktree_path "$slug")"
   if [ "$dry_run" -eq 0 ] && [ -e "$worktree" ]; then
-    if git worktree list --porcelain 2>/dev/null | grep -qx "worktree $worktree"; then
+    if git worktree list --porcelain 2>/dev/null | grep -Fqx "worktree $worktree"; then
       _die "worktree $worktree already exists and is registered — remove it or pick another slug"
     fi
     _die "$worktree exists but is not a registered worktree — a wreck from an interrupted checkout; 'rm -rf' it or run 'git worktree prune'"

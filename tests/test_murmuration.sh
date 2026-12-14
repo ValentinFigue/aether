@@ -52,7 +52,12 @@ while [ $# -gt 0 ]; do
 done
 cd "$wd" || exit 9
 echo "fake-session stdout line"
-[ -n "${FAKE_SLEEP:-}" ] && sleep "$FAKE_SLEEP"
+[ -n "${FAKE_SLEEP:-}" ] && {
+  sleep "$FAKE_SLEEP" &
+  _sl=$!
+  trap 'kill "$_sl" 2>/dev/null; exit 143' TERM
+  wait "$_sl"
+}
 if [ -n "$FAKE_COMMIT" ]; then
   echo fix > fix.txt
   git add fix.txt
@@ -367,6 +372,24 @@ HP="$(mktemp -d)"
 wait_state "$FIXTURE" budget quarantined
 assert_contains "$(cat "$FIXTURE/.aether/swarm/state/budget")" "time or price limit" "exit 3 quarantines as a budget stop"
 assert_contains "$(cat "$FIXTURE/.aether/swarm/state/budget")" "cost: \$0.42" "the parking note carries the session cost"
+
+# The budget is the wrapper's guarantee, not the session CLI's promise: a
+# session command that ignores --time-limit outlives its budget silently —
+# the watchdog terminates it, and the parking note says so.
+make_fixture
+make_fake_session
+mkdir -p "$FIXTURE/.aether/swarm/queue"
+printf '# watchdog-me\nRead docs.\n\nverify: true\nbudget_minutes: 0\n' > "$FIXTURE/.aether/swarm/queue/watchdog-me.md"
+HP="$(mktemp -d)"
+(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" FAKE_SLEEP=60 "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
+wait_state "$FIXTURE" watchdog-me quarantined
+[ -f "$FIXTURE/.aether/swarm/runs/watchdog-me/watchdog.txt" ] \
+  && pass "the watchdog writes its note file" \
+  || fail "the watchdog writes its note file" "$(ls "$FIXTURE/.aether/swarm/runs/watchdog-me/" 2>&1)"
+assert_contains "$(cat "$FIXTURE/.aether/swarm/state/watchdog-me")" "budget watchdog: the session outlived its budget" "the watchdog stops a session that ignores the time limit"
+assert_contains "$(cat "$FIXTURE/.aether/swarm/state/watchdog-me")" "terminated" "the note says how the session was stopped"
+WT="$(cd "$FIXTURE/.." && pwd)/$(basename "$FIXTURE")-watchdog-me"
+[ -d "$WT" ] && fail "the watchdoged session's worktree is torn down" || pass "the watchdoged session's worktree is torn down"
 
 # The parking note carries the tail of the session log: a quarantined item
 # must say what killed it, not send the supervisor hunting for

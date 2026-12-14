@@ -45,6 +45,14 @@ number. Their individual histories are preserved under
   reads in its worktree. The README and the shepherd's intake now say exactly what to ignore
   (`.aether/swarm/state/` and `.aether/swarm/runs/`, nothing else) and to verify with
   `git check-ignore` before the batch lands.
+- **murmuration: the budget is enforced by the wrapper, not trusted to the session CLI** —
+  `--time-limit` was passed and nothing verified it: an adapter that ignored it removed the time
+  limit silently, leaving only `--max-price` to bound anything. A background watchdog in the
+  launcher now terminates a session that outlives its budget — TERM at the limit, KILL after a
+  grace period, best-effort down the process tree (`ps -eo pid=,ppid=`, the walk BSD and GNU
+  agree on) — and the parking note says the watchdog stopped it. The watchdog babysits in its
+  own background job so a fast session never waits on a poll interval, and it writes its note
+  before signalling: the launcher's `wait` returns the instant the session dies.
 - **`/address-pr` (temper)** — resolve every reviewer comment on an open PR. Gathers the
   threads with their resolution state (GraphQL, so resolved and outdated ones are skipped
   and named, not re-addressed), presents a resolution plan — one conventional commit per

@@ -306,6 +306,29 @@ _install_profile() {
   printf 'installed %s\n' "$agdir/swarm-worker.toml"
 }
 
+# The budget is the wrapper's guarantee, not the session CLI's promise:
+# --time-limit is passed, but an adapter that ignores it removed the limit
+# silently — on the machine that reported it, only --max-price still bounded
+# anything. The watchdog is the backstop: TERM at the budget, KILL after a
+# grace period, best-effort down the process tree — `ps -eo pid=,ppid=` is
+# the one walk BSD and GNU agree on, and the session command's contract is
+# to forward TERM to its children, but the tree walk cannot rely on it.
+_kill_tree() { # <pid> <signal> — the pid's descendants, then the pid
+  local target="$1" sig="$2" frontier="$1" all="" kids k
+  while :; do
+    kids=""
+    for k in $frontier; do
+      kids="$kids $(ps -eo pid=,ppid= 2>/dev/null | awk -v p="$k" '$2 == p {print $1}')"
+    done
+    [ -n "$kids" ] || break
+    all="$all$kids "
+    frontier="$kids"
+  done
+  # Children first: a parent that dies between the two signals cannot respawn.
+  for k in $all; do kill -s "$sig" "$k" 2>/dev/null; done
+  kill -s "$sig" "$target" 2>/dev/null
+}
+
 # The exit contract — owned by the wrapper, not the session. Runs in the
 # launcher's subshell after the session exits:
 #   clean exit + verify green → assert the branch, push, open the PR, done
@@ -350,11 +373,14 @@ _quarantine() { # <slug> <branch> <worktree> <started> <budget> <rundir> <why>
   } > "$sdir/$slug"
 }
 
-_post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> <budget>
+_post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> <budget> [watchdog note]
   local slug="$1" branch="$2" wt="$3" rund="$4" verify="$5" rc="$6" started="$7" budget="$8"
+  local watchdog_note="${9:-}"
 
   local why=""
-  if [ "$rc" -eq 3 ]; then
+  if [ -n "$watchdog_note" ]; then
+    why="$watchdog_note"
+  elif [ "$rc" -eq 3 ]; then
     why="stopped at the time or price limit"
   elif [ "$rc" -ne 0 ]; then
     why="session exited with status $rc"
@@ -615,9 +641,46 @@ EOF
       --time-limit $((budget * 60)) \
       --max-price "$price" \
       --output-dir "$rund/" \
-      --output streaming > "$rund/log.txt" 2>&1
+      --output streaming > "$rund/log.txt" 2>&1 &
+    local sess_pid=$!
+    # The watchdog babysits in its own background job: `wait` blocks on the
+    # session alone, so a fast session never waits on a sleep, and the
+    # watchdog dies (with its interval) as soon as the session is reaped.
+    (
+      local limit=$((budget * 60)) stage=0 over
+      while kill -0 "$sess_pid" 2>/dev/null; do
+        over=$(( $(date +%s) - started - limit ))
+        # The note is written before the signal: the launcher's `wait`
+        # returns the instant the session dies, and the note must already
+        # be on disk by then — a note written after the kill races the
+        # launcher's own teardown. If the signal finds nothing to kill,
+        # the session died on its own and the note is a lie: remove it.
+        if [ "$over" -ge 300 ] && [ "$stage" -lt 2 ]; then
+          stage=2
+          printf 'budget watchdog: the session outlived its budget by %ss — killed\n' "$over" > "$rund/watchdog.txt"
+          _kill_tree "$sess_pid" KILL || rm -f "$rund/watchdog.txt"
+        elif [ "$over" -ge 0 ] && [ "$stage" -lt 1 ]; then
+          stage=1
+          printf 'budget watchdog: the session outlived its budget — terminated\n' > "$rund/watchdog.txt"
+          _kill_tree "$sess_pid" TERM || rm -f "$rund/watchdog.txt"
+        fi
+        sleep 30
+      done
+    ) &
+    local wd_pid=$!
+    wait "$sess_pid"
     rc=$?
-    _post_session "$slug" "$branch" "$worktree" "$rund" "$verify" "$rc" "$started" "$budget"
+    kill "$wd_pid" 2>/dev/null
+    wait "$wd_pid" 2>/dev/null
+    local watchdog_note=""
+    # rc != 0 is the watchdog's signature: a signalled process cannot exit
+    # 0, so a note paired with rc 0 is a stale lie from a lost race, not a
+    # budget stop.
+    if [ -f "$rund/watchdog.txt" ] && [ "$rc" -ne 0 ]; then
+      watchdog_note="$(cat "$rund/watchdog.txt")"
+      printf '%s\n' "$watchdog_note" >> "$rund/log.txt"
+    fi
+    _post_session "$slug" "$branch" "$worktree" "$rund" "$verify" "$rc" "$started" "$budget" "$watchdog_note"
   ) &
   printf '%s\n' "$!" > "$pidfile"
   printf 'launched %s\n  branch:    %s\n  worktree:  %s\n  budget:    %sm  price: $%s\n  status:    murmuration status\n' \

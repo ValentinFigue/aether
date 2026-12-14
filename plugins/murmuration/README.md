@@ -113,9 +113,14 @@ The wrapper pays the known one-time costs before the clock starts: the worktree
 the configured `warmup_command` (deps sync), and a commit-signing check — if a
 signed commit fails in the worktree (agent keyring unreachable headless),
 signing is disabled in that worktree's local git config only. The budget
-measures the session, not the setup. A dev server the session leaves running
-is not killed: the wrapper only owns the session, and a match on the worktree
-path would also hit an editor opened on it.
+measures the session, not the setup. The budget is also the wrapper's
+guarantee, not the session CLI's promise: a background watchdog terminates a
+session that outlives its budget (TERM at the limit, KILL after a grace
+period, best-effort down the process tree) even when the CLI ignores
+`--time-limit`, and the parking note says the watchdog stopped it. A dev
+server the session leaves running is not killed: the wrapper only owns the
+session, and a match on the worktree path would also hit an editor opened on
+it.
 
 ## Config
 

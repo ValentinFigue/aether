@@ -51,6 +51,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 cd "$wd" || exit 9
+[ -n "${FAKE_SLEEP:-}" ] && sleep "$FAKE_SLEEP"
 if [ -n "$FAKE_COMMIT" ]; then
   echo fix > fix.txt
   git add fix.txt
@@ -182,6 +183,25 @@ assert_contains "$OUT" "refusing: 2 running session(s) is the maximum" "the refu
 
 murm "$FIXTURE" next --slug=busy-one
 assert_contains "$OUT" "already has a session" "a slug with a state refuses a relaunch"
+
+# A live session must not read STALE: the state records the wrapper subshell's
+# own PID ($BASHPID), not the parent's $$ — which exits right after `launched`
+# and made every running item look dead to `status`.
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" live-one "true" "cluster-l"
+HP="$(mktemp -d)"
+(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" FAKE_SLEEP=3 "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
+wait_state "$FIXTURE" live-one running
+murm "$FIXTURE" status
+assert_exit 0 $? "status renders cleanly with a live session"
+assert_contains "$OUT" "live-one" "a live session appears in the flock"
+if printf '%s' "$OUT" | grep -q STALE; then
+  fail "a live session reads STALE" "STALE is for a dead session — the state PID must be the subshell's"
+else
+  pass "a live session reads as running, not STALE"
+fi
+wait_state "$FIXTURE" live-one done
 
 suite "murmuration — next: the exit contract"
 

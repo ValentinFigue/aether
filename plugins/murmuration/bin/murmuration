@@ -471,13 +471,23 @@ EOF
   local started; started=$(date +%s)
   # The wrapper subshell owns the state file end to end — writing `running`
   # from the parent after the fork would race a session that finishes fast
-  # (tests do) and resurrect a finished item as running. $$ here is the
-  # subshell: it lives exactly until post-processing ends, which is the
-  # liveness a status report wants, and its cmdline never matches the
-  # worktree path the kill-list targets.
+  # (tests do) and resurrect a finished item as running. The PID it records
+  # must be the subshell's own: in bash, $$ inside a ( … ) is still the
+  # parent's PID, and the parent exits right after printing `launched`, so
+  # recording it made every running item read STALE. $BASHPID is not an
+  # option either — macOS ships bash 3.2, where it does not exist (and with
+  # `set -u` the subshell dies on it). The parent instead hands the fork's
+  # $! over through the runs dir, and the subshell polls for it: the write
+  # is ordered, not raced.
+  local pidfile="$rund/wrapper-pid"
   (
     mkdir -p "$sdir"
-    printf 'running|%s|%s|%s|%s|%s\n' "$branch" "$worktree" "$$" "$started" "$budget" > "$sdir/$slug"
+    local i self=""
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      [ -f "$pidfile" ] && { self="$(cat "$pidfile")"; break; }
+      sleep 0.1
+    done
+    printf 'running|%s|%s|%s|%s|%s\n' "$branch" "$worktree" "$self" "$started" "$budget" > "$sdir/$slug"
     "$session_cmd" --workdir "$worktree" --trust \
       --prompt-file "$rund/handoff.md" \
       --agent swarm-worker \
@@ -488,6 +498,7 @@ EOF
     rc=$?
     _post_session "$slug" "$branch" "$worktree" "$rund" "$verify" "$rc" "$started" "$budget"
   ) &
+  printf '%s\n' "$!" > "$pidfile"
   printf 'launched %s\n  branch:    %s\n  worktree:  %s\n  budget:    %sm  price: $%s\n  status:    murmuration status\n' \
     "$slug" "$branch" "$worktree" "$budget" "$price"
 }

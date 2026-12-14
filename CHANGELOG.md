@@ -46,6 +46,18 @@ number. Their individual histories are preserved under
   sections: `When to run /address-pr` under temper, and the CI-watch contract under
   cairn.
 
+### Fixed
+
+- **murmuration: every running item read STALE in `status`** — the state file recorded `$$`,
+  which in a bash subshell is still the parent's PID, and the parent exits right after
+  printing `launched`: the supervisor looked dead while its session worked, and a real
+  STALE (killed wrapper, orphaned session) was indistinguishable from the false one. The
+  parent now hands the fork's `$!` to the wrapper subshell through
+  `runs/<slug>/wrapper-pid`, and the subshell records that PID — the liveness a status
+  report wants. `$BASHPID` was the obvious fix and is not used: macOS CI runs bash 3.2,
+  where it does not exist. State files written before the upgrade keep the stale parent
+  PID and age out as their items finish.
+
 ## [1.8.0] — 2026-07-31
 
 ### Added

@@ -38,13 +38,19 @@ verify: <the command whose N consecutive green runs mean done>
 budget_minutes: <n>          # optional, overrides config
 price: <n>                   # optional, overrides config
 cluster: <ledger cluster>    # optional, drives the PAUSE warning
+depends: <slug>[, <slug>]    # optional — the item is ready only when these are done
 mirror: <Linear URL>         # filled once the mirror issue exists
 
 <plan body: goal, context, acceptance, out of scope, source links>
 ```
 
-Ready order is alphabetical — intake names items so the order it wants is the
-order the launcher sees.
+Ready order is alphabetical among items whose `depends:` are all done —
+intake names items so the order it wants is the order the launcher sees, and
+`depends:` carries the graph the alphabet cannot. A dep that is quarantined
+blocks (that is a human, not a delay); a dep with no queue file is a typo in
+a plan file, and the launcher dies on it. `murmuration status` lists blocked
+items with the dependencies they wait on, and `--slug` does not waive the
+graph.
 
 ## Session state
 

@@ -53,13 +53,37 @@ _rdir() { printf '%s/.aether/swarm/runs' "$(_root)"; }
 
 # ── Queue plan files ─────────────────────────────────────────────────────────
 # One write-once .md per item: a header block (verify:, budget_minutes:,
-# price:, cluster:, mirror:) then the plan body. Written by the supervisor;
-# the plugin only ever reads them.
+# price:, cluster:, mirror:, depends:) then the plan body. Written by the
+# supervisor; the plugin only ever reads them.
 
 _qheader() { # _qheader <slug> <key> — print the header value or nothing
   local f="$(_qdir)/$1.md" key="$2"
   [ -f "$f" ] || return 0
   awk -v k="$key" '$0 ~ "^"k":" { sub("^"k": *", ""); print; exit }' "$f"
+}
+
+_dep_list() { # _dep_list <slug> — the depends: header, one slug per word
+  _qheader "$1" depends | tr ',' ' '
+}
+
+# A dependency is a launch gate, not a hint: an item whose deps are not done
+# would race the very thing it builds on. A dep with a done state is met; a
+# dep that is quarantined blocks (that is a human, not a delay); a dep with
+# no queue file at all is reported with its reason, and _launch dies on it.
+_deps_missing() { # _deps_missing <slug> — deps without a done state, or nothing
+  local d f first missing=""
+  for d in $(_dep_list "$1"); do
+    f="$(_sdir)/$d"
+    if [ ! -f "$(_qdir)/$d.md" ]; then
+      missing="$missing $d(no queue file)"
+    elif [ -f "$f" ]; then
+      first="$(head -1 "$f")"
+      [ "${first%%|*}" = done ] || missing="$missing $d"
+    else
+      missing="$missing $d"
+    fi
+  done
+  printf '%s' "$missing"
 }
 
 # ── Session state ────────────────────────────────────────────────────────────
@@ -95,13 +119,26 @@ _slugs_in_state() { # prints one slug per line, newest session first
   done | sort -rn | cut -f2
 }
 
-_ready_slugs() { # queue files with no state file, in queue (alphabetical) order
+_ready_slugs() { # queue files with no state file and all deps done, alphabetical
   local q="$(_qdir)" s f
   [ -d "$q" ] || return 0
   for f in "$q"/*.md; do
     [ -f "$f" ] || continue
     s="$(basename "$f" .md)"
-    [ -f "$(_sdir)/$s" ] || printf '%s\n' "$s"
+    [ -f "$(_sdir)/$s" ] && continue
+    [ -z "$(_deps_missing "$s")" ] || continue
+    printf '%s\n' "$s"
+  done | sort
+}
+
+_blocked_slugs() { # queue files with no session whose deps are not all done
+  local q="$(_qdir)" s f
+  [ -d "$q" ] || return 0
+  for f in "$q"/*.md; do
+    [ -f "$f" ] || continue
+    s="$(basename "$f" .md)"
+    [ -f "$(_sdir)/$s" ] && continue
+    [ -n "$(_deps_missing "$s")" ] && printf '%s\n' "$s"
   done | sort
 }
 
@@ -161,8 +198,15 @@ _cmd_status() {
     printf '  %-11s %-28s (queue file, no session)\n' ready "$slug"
   done < <(_ready_slugs)
 
-  printf '— %d running, %d quarantined, %d done, %d ready (max %d parallel)\n' \
-    "$running" "$quarantined" "$done_n" "$ready_n" "$(_cfg max_parallel 2)"
+  local blocked_n=0
+  while IFS= read -r slug; do
+    [ -n "$slug" ] || continue
+    blocked_n=$((blocked_n + 1))
+    printf '  %-11s %-28s (waiting on%s)\n' blocked "$slug" "$(_deps_missing "$slug")"
+  done < <(_blocked_slugs)
+
+  printf '— %d running, %d quarantined, %d done, %d blocked, %d ready (max %d parallel)\n' \
+    "$running" "$quarantined" "$done_n" "$blocked_n" "$ready_n" "$(_cfg max_parallel 2)"
 
   # Three quarantined in a row from one cluster means intake missed a
   # coupling — widening into it multiplies the waste, so say it out loud.
@@ -391,7 +435,19 @@ _cmd_next() {
   else
     slug="$(_ready_first)"
     if [ -z "$slug" ]; then
-      printf 'nothing to launch: no ready item in the queue\n'
+      # A dep with no queue file is a typo in a plan file — fail loudly even
+      # when auto-selection would silently skip past the item.
+      local _b _m
+      while IFS= read -r _b; do
+        _m="$(_deps_missing "$_b")"
+        case "$_m" in *"(no queue file)"*)
+          _die "$_b depends on${_m%%(no queue file)*}, which has no queue file" ;; esac
+      done < <(_blocked_slugs)
+      if [ -n "$(_blocked_slugs | sed -n '1p')" ]; then
+        printf 'nothing to launch: every queued item waits on a dependency — murmuration status names them\n'
+      else
+        printf 'nothing to launch: no ready item in the queue\n'
+      fi
       return 0
     fi
   fi
@@ -409,6 +465,18 @@ _launch() { # <slug> <session_cmd> <dry_run>
 
   if [ -f "$sdir/$slug" ]; then
     printf 'refusing: %s already has a session (state file present)\n' "$slug"
+    return 0
+  fi
+
+  # Dependencies are a launch gate, and naming an item does not waive its
+  # graph: --slug and retry pass here too. A dep with no queue file is a
+  # typo in a plan file — an error, not a wait.
+  local _dep
+  for _dep in $(_dep_list "$slug"); do
+    [ -f "$qdir/$_dep.md" ] || _die "$slug depends on $_dep, which has no queue file"
+  done
+  if [ -n "$(_deps_missing "$slug")" ]; then
+    printf 'refusing: %s waits on%s\n' "$slug" "$(_deps_missing "$slug")"
     return 0
   fi
 
@@ -473,6 +541,8 @@ _launch() { # <slug> <session_cmd> <dry_run>
   if [ "$dry_run" -eq 1 ]; then
     printf 'would launch %s\n  branch:    %s\n  worktree:  %s\n  budget:    %sm\n  price:     $%s\n  verify:    %s\n  session:   %s\n' \
       "$slug" "$branch" "$worktree" "$budget" "$price" "${verify:-(none)}" "$session_cmd"
+    [ -n "$(_qheader "$slug" depends)" ] \
+      && printf '  deps:      %s\n' "$(_qheader "$slug" depends)"
     return 0
   fi
 

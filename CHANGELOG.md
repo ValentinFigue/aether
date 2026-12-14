@@ -31,6 +31,14 @@ number. Their individual histories are preserved under
   reviewed is not an item to rerun) or the worktree is still standing, deletes the branch and hands
   the item back to the same launch path `next` uses. The launch path itself is now one function
   shared by both commands.
+- **murmuration: `depends:` — dependency-aware launch order.** "Ready order is alphabetical" was
+  assumed, but renaming plan files to `1_terrain.md` degrades slugs and branches, and the only
+  escape was `--slug` by a human who knows the graph. A `depends: <slug>[, <slug>]` header now
+  gates readiness everywhere: an item is ready only when every dep has a done state, a
+  quarantined dep blocks (a human, not a delay), a dep with no queue file is a plan-file typo the
+  launcher dies on, and `--slug`/`retry` do not waive the graph. `murmuration status` lists
+  blocked items with the dependencies they wait on, and `next` says so when the whole queue is
+  blocked instead of "nothing to launch".
 - **`/address-pr` (temper)** — resolve every reviewer comment on an open PR. Gathers the
   threads with their resolution state (GraphQL, so resolved and outdated ones are skipped
   and named, not re-addressed), presents a resolution plan — one conventional commit per

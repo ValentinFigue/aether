@@ -74,10 +74,11 @@ murm() {
   return $?
 }
 
-queue_file() { # <repo> <slug> <verify> [cluster]
+queue_file() { # <repo> <slug> <verify> [cluster] [depends]
   mkdir -p "$1/.aether/swarm/queue"
   printf '# %s\nRead docs/swarm/SWARM.md first.\n\nverify: %s\n' "$2" "$3" > "$1/.aether/swarm/queue/$2.md"
   [ -n "${4:-}" ] && printf 'cluster: %s\n' "$4" >> "$1/.aether/swarm/queue/$2.md"
+  [ -n "${5:-}" ] && printf 'depends: %s\n' "$5" >> "$1/.aether/swarm/queue/$2.md"
 }
 
 state_file() { # <repo> <slug> <line1> [note lines...]
@@ -143,7 +144,7 @@ murm "$FIXTURE" status
 assert_contains "$OUT" "STALE" "a running state with a dead pid is called STALE"
 assert_contains "$OUT" "session exited 3 (time limit)" "parking notes are shown"
 assert_contains "$OUT" "ready       alpha-item" "a queue file with no state is ready"
-assert_contains "$OUT" "1 running, 1 quarantined, 1 done, 1 ready" "the summary counts every state"
+assert_contains "$OUT" "1 running, 1 quarantined, 1 done, 0 blocked, 1 ready" "the summary counts every state"
 
 # A fresh fixture: the PAUSE read is recency-ordered, and an unclustered
 # quarantine between the clustered ones should break the chain — so the
@@ -184,6 +185,55 @@ assert_contains "$OUT" "refusing: 2 running session(s) is the maximum" "the refu
 
 murm "$FIXTURE" next --slug=busy-one
 assert_contains "$OUT" "already has a session" "a slug with a state refuses a relaunch"
+
+# `depends:` is a launch gate: ready order is alphabetical among items whose
+# deps are all done, blocked items are visible in status, and --slug or retry
+# naming an item does not waive its graph.
+make_fixture
+queue_file "$FIXTURE" a-freeze "true" "cluster-f" "b-boids"
+queue_file "$FIXTURE" b-boids "true" "cluster-f"
+murm "$FIXTURE" next --dry-run
+assert_contains "$OUT" "would launch b-boids" "an item whose dep is not done is not picked"
+murm "$FIXTURE" status
+assert_contains "$OUT" "blocked     a-freeze" "status lists the blocked item"
+assert_contains "$OUT" "waiting on b-boids" "status names the dependency"
+assert_contains "$OUT" "1 blocked, 1 ready" "the summary counts blocked items"
+murm "$FIXTURE" next --slug=a-freeze
+assert_exit 0 $? "a dep gate refusal is not an error"
+assert_contains "$OUT" "refusing: a-freeze waits on b-boids" "--slug does not waive the graph"
+[ ! -f "$FIXTURE/.aether/swarm/state/a-freeze" ] \
+  && pass "a dep-gated refusal leaves no state" \
+  || fail "a dep-gated refusal leaves no state"
+
+state_file "$FIXTURE" b-boids "done|swarm/b-boids|/nonexistent-wt|1|1|90"
+murm "$FIXTURE" next --dry-run
+assert_contains "$OUT" "would launch a-freeze" "a done dep unblocks the item"
+assert_contains "$OUT" "deps:      b-boids" "dry-run shows the dependency"
+
+state_file "$FIXTURE" c-quar "quarantined|swarm/c-quar|/nonexistent-wt-9|1|2|90"
+queue_file "$FIXTURE" c-quar "true" "cluster-f"
+queue_file "$FIXTURE" a-freeze "true" "cluster-f" "b-boids, c-quar"
+murm "$FIXTURE" next --dry-run
+assert_contains "$OUT" "every queued item waits on a dependency" "a quarantined dep still blocks"
+murm "$FIXTURE" status
+assert_contains "$OUT" "waiting on c-quar" "status names the quarantined dependency"
+
+# A dep naming a nonexistent queue file is a typo in a plan file — an error,
+# not a wait.
+make_fixture
+queue_file "$FIXTURE" typo-item "true" "cluster-t" "ghost-dep"
+murm "$FIXTURE" next
+assert_exit 1 $? "a ghost dep is an error"
+assert_contains "$OUT" "depends on ghost-dep, which has no queue file" "the error names the typo"
+
+# When everything is blocked, `next` says the graph is the reason, not an
+# empty queue.
+make_fixture
+queue_file "$FIXTURE" never-done "true" "cluster-o"
+state_file "$FIXTURE" never-done "running|swarm/never-done|/nowhere|999999|1|90"
+queue_file "$FIXTURE" only-blocked "true" "cluster-o" "never-done"
+murm "$FIXTURE" next
+assert_contains "$OUT" "every queued item waits on a dependency" "a fully blocked queue says so"
 
 # A live session must not read STALE: the state records the wrapper subshell's
 # own PID ($BASHPID), not the parent's $$ — which exits right after `launched`

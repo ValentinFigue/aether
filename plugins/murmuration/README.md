@@ -128,6 +128,15 @@ settings: the queue is `.aether/swarm/queue/` (committed), state and runs are
 `.aether/swarm/state/` and `.aether/swarm/runs/` (gitignored), all relative to
 the repo root.
 
+The gitignore rules are part of the contract, and they are precise — only
+those two state directories, never a blanket `.aether/*`. A blanket rule
+silently uncommits the queue, and the queue is what every session reads in
+its worktree (a real launch hit exactly this: `.aether/*` appeared in the
+project's `.gitignore` between two commands, and the nine plan files went
+untracked until `git check-ignore -v` caught it). `murmuration` writes
+nothing into the project's `.gitignore` — the supervisor owns it, and intake
+says what to write.
+
 ## The supervisor
 
 The `swarm-shepherd` skill (this plugin's `skills/` tree) is the supervisor:

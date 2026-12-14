@@ -84,8 +84,15 @@ run it. The slug order is the launch order (alphabetical) among items whose
 dependencies are done; name items so the order is the priority, and put the
 graph the alphabet cannot carry — "this builds on that" — in `depends:`,
 never in the plan body's prose. A wrong wave is cheaper to fix at intake
-than to watch race itself in the launcher. Present the drafts in chat; only after approval land
-them (one PR per batch) and create the mirror issues. The mirror issue is
+than to watch race itself in the launcher.
+
+The queue directory is committed and the launcher's state and runs
+directories are gitignored — and the ignore rules must name exactly those
+two state directories, never the whole config tree: a blanket ignore
+silently uncommits the queue, and the queue is what every session reads in
+its worktree. Verify with `git check-ignore` and `git ls-files` before the
+batch lands. Present the drafts in chat; only after approval land them
+(one PR per batch) and create the mirror issues. The mirror issue is
 minimal: title `[swarm] <item>`, failure signature, acceptance criterion,
 source links, link to the queue file — no state lives in it.
 

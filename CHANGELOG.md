@@ -39,6 +39,12 @@ number. Their individual histories are preserved under
   launcher dies on, and `--slug`/`retry` do not waive the graph. `murmuration status` lists
   blocked items with the dependencies they wait on, and `next` says so when the whole queue is
   blocked instead of "nothing to launch".
+- **murmuration: the gitignore rules are now part of the documented contract.** Nothing in aether
+  writes the project's `.gitignore`, so a blanket `.aether/*` that appeared there between two
+  commands silently uncommited the queue — the committed, write-once plan files every session
+  reads in its worktree. The README and the shepherd's intake now say exactly what to ignore
+  (`.aether/swarm/state/` and `.aether/swarm/runs/`, nothing else) and to verify with
+  `git check-ignore` before the batch lands.
 - **`/address-pr` (temper)** — resolve every reviewer comment on an open PR. Gathers the
   threads with their resolution state (GraphQL, so resolved and outdated ones are skipped
   and named, not re-addressed), presents a resolution plan — one conventional commit per

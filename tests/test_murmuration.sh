@@ -321,6 +321,23 @@ assert_contains "$OUT" "session:   $FAKE" "the session_command key drives the la
 OUT="$(cd "$FIXTURE" && env HOME="$HP" PATH="$CFGDIR:$MINPATH" FAKE_CFG_SESSION="$FAKE" "$MURM" next --dry-run --session-command=other-cmd 2>&1)"
 assert_contains "$OUT" "session:   other-cmd" "the --session-command flag overrides the key"
 
+# A checkout wreck and a live worktree both say "already exists" — the
+# remedies differ radically (prune vs rm -rf), so the refusal names which.
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" wreck-me "true" "cluster-k"
+mkdir -p "$(dirname "$FIXTURE")/$(basename "$FIXTURE")-wreck-me"
+murm "$FIXTURE" next --slug=wreck-me
+assert_exit 1 $? "a checkout wreck refuses the launch"
+assert_contains "$OUT" "not a registered worktree" "the wreck is named as a wreck"
+assert_contains "$OUT" "git worktree prune" "the wreck's remedy is named"
+queue_file "$FIXTURE" live-wt "true" "cluster-k"
+WT_REG="$(cd "$FIXTURE/.." && pwd)/$(basename "$FIXTURE")-live-wt"
+git -C "$FIXTURE" worktree add "$WT_REG" -b swarm/live-wt >/dev/null 2>&1
+murm "$FIXTURE" next --slug=live-wt
+assert_exit 1 $? "a registered worktree refuses the launch"
+assert_contains "$OUT" "already exists and is registered" "the live worktree is named as registered"
+
 suite "murmuration — next: the exit contract"
 
 # Clean exit, verify green → branch pushed to origin, state done, worktree kept.

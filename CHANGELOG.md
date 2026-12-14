@@ -65,6 +65,12 @@ number. Their individual histories are preserved under
   contract, including the two clauses the watchdog added: honor `--time-limit`, and forward TERM
   to your children. Adapters are officially supported — that mechanism is what saved the
   reporting launch.
+- **murmuration: a checkout wreck is no longer mistaken for a live worktree** — an interrupted
+  `git worktree add` left a directory nothing registered, and the launcher's "worktree already
+  exists" hid the difference between the two remedies (`prune` for a live one, `rm -rf` for a
+  wreck). The refusal now checks `git worktree list` and names which one it is, with its remedy.
+  Local problems are also named before the session CLI is blamed: the check runs before the
+  CLI feature probe.
 - **`/address-pr` (temper)** — resolve every reviewer comment on an open PR. Gathers the
   threads with their resolution state (GraphQL, so resolved and outdated ones are skipped
   and named, not re-addressed), presents a resolution plan — one conventional commit per

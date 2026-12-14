@@ -531,6 +531,25 @@ _launch() { # <slug> <session_cmd> <dry_run>
   case "$budget" in *[!0-9]*) _die "budget_minutes is not a whole number: $budget" ;; esac
   case "$price" in *[!0-9.]*) _die "price is not a number: $price" ;; esac
 
+  local branch worktree
+  branch="$(_cfg branch_prefix swarm/)$slug"
+  worktree="$(_worktree_path "$slug")"
+
+  # A local problem is named before the session CLI is blamed: an existing
+  # path is a registered worktree (remove it or pick another slug) or a
+  # wreck from an interrupted checkout ('rm -rf', 'git worktree prune') —
+  # "already exists" said neither, and the remedies differ radically.
+  # Dry-run plans around whatever is there; it does not launch.
+  local branch worktree
+  branch="$(_cfg branch_prefix swarm/)$slug"
+  worktree="$(_worktree_path "$slug")"
+  if [ "$dry_run" -eq 0 ] && [ -e "$worktree" ]; then
+    if git worktree list --porcelain 2>/dev/null | grep -qx "worktree $worktree"; then
+      _die "worktree $worktree already exists and is registered — remove it or pick another slug"
+    fi
+    _die "$worktree exists but is not a registered worktree — a wreck from an interrupted checkout; 'rm -rf' it or run 'git worktree prune'"
+  fi
+
   # Feature-detect the session CLI before anything is created: a launcher
   # that passes flags the CLI does not know kills every item in status 2
   # with an argparse error nobody connects to the launcher. The probe runs
@@ -560,10 +579,6 @@ _launch() { # <slug> <session_cmd> <dry_run>
     fi
   fi
 
-  local branch worktree
-  branch="$(_cfg branch_prefix swarm/)$slug"
-  worktree="$(_worktree_path "$slug")"
-
   if [ "$dry_run" -eq 1 ]; then
     printf 'would launch %s\n  branch:    %s\n  worktree:  %s\n  budget:    %sm\n  price:     $%s\n  verify:    %s\n  session:   %s\n' \
       "$slug" "$branch" "$worktree" "$budget" "$price" "${verify:-(none)}" "$session_cmd"
@@ -572,7 +587,6 @@ _launch() { # <slug> <session_cmd> <dry_run>
     return 0
   fi
 
-  [ -e "$worktree" ] && _die "worktree $worktree already exists"
   git worktree add "$worktree" -b "$branch" >/dev/null 2>&1 \
     || _die "could not create worktree $worktree (does branch $branch already exist?)"
   cp "$qdir/$slug.md" "$worktree/PLAN.md"

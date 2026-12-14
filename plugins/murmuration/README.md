@@ -122,6 +122,13 @@ server the session leaves running is not killed: the wrapper only owns the
 session, and a match on the worktree path would also hit an editor opened on
 it.
 
+Launch from a durable terminal: `next` returns immediately, but the wrapper
+subshell it leaves behind owns the exit contract — the push, the PR, the
+parking note. An agent's tool call or an integrated terminal kills its whole
+process tree at the end of the call, supervisor included, and the item ends
+up genuinely STALE. The supervisors are orphans by design; give the launch a
+terminal that outlives it.
+
 ## The session command contract
 
 `session_command` (or `--session-command`) can point at any program that

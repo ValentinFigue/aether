@@ -44,7 +44,9 @@ number. Their individual histories are preserved under
   commands silently uncommited the queue — the committed, write-once plan files every session
   reads in its worktree. The README and the shepherd's intake now say exactly what to ignore
   (`.aether/swarm/state/` and `.aether/swarm/runs/`, nothing else) and to verify with
-  `git check-ignore` before the batch lands.
+  `git check-ignore` before the batch lands. The README also tells the launcher's one operational
+  rule: launch from a durable terminal — an agent tool call kills its process tree at the end of
+  the call, supervisor included, and the item ends up genuinely STALE.
 - **murmuration: the budget is enforced by the wrapper, not trusted to the session CLI** —
   `--time-limit` was passed and nothing verified it: an adapter that ignored it removed the time
   limit silently, leaving only `--max-price` to bound anything. A background watchdog in the

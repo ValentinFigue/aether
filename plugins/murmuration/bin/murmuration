@@ -321,25 +321,10 @@ _install_profile() {
 # The budget is the wrapper's guarantee, not the session CLI's promise:
 # --time-limit is passed, but an adapter that ignores it removed the limit
 # silently — on the machine that reported it, only --max-price still bounded
-# anything. The watchdog is the backstop: TERM at the budget, KILL after a
-# grace period, best-effort down the process tree — `ps -eo pid=,ppid=` is
-# the one walk BSD and GNU agree on, and the session command's contract is
-# to forward TERM to its children, but the tree walk cannot rely on it.
-_kill_tree() { # <pid> <signal> — the pid's descendants, then the pid
-  local target="$1" sig="$2" frontier="$1" all="" kids k
-  while :; do
-    kids=""
-    for k in $frontier; do
-      kids="$kids $(ps -eo pid=,ppid= 2>/dev/null | awk -v p="$k" '$2 == p {print $1}')"
-    done
-    [ -n "$kids" ] || break
-    all="$all$kids "
-    frontier="$kids"
-  done
-  # Children first: a parent that dies between the two signals cannot respawn.
-  for k in $all; do kill -s "$sig" "$k" 2>/dev/null; done
-  kill -s "$sig" "$target" 2>/dev/null
-}
+# anything. The session runs as its own process group (set -m at the launch
+# makes it a group leader), so TERM at the budget and KILL after the grace
+# period reach the whole tree, orphaned children included — which a
+# parent-walk cannot do once the leader is reaped.
 
 # The exit contract — owned by the wrapper, not the session. Runs in the
 # launcher's subshell after the session exits:
@@ -359,6 +344,26 @@ _quarantine() { # <slug> <branch> <worktree> <started> <budget> <rundir> <why>
   where="$(sed -n '/^## Where this stands/,$p' "$wt/PR_BODY.md" 2>/dev/null | head -8)"
 
   [ -s "$rund/log.txt" ] && log_tail="$(tail -n 10 "$rund/log.txt")"
+
+  # Kill the session's process group before tearing the worktree down:
+  # children that outlive their exited leader hold the worktree path, and
+  # a retry would hand them the replacement's files to write into — the
+  # observed collision. TERM first (the contract asks adapters to forward
+  # it), a short poll for the group to empty, then KILL for what TERM did
+  # not take. The membership guard limits the pgid-reuse hazard: between
+  # the leader's death and here the window is seconds, and the signal is
+  # refused when nothing carries the number anymore.
+  local pgid
+  pgid="$(cat "$rund/session-pgid" 2>/dev/null || true)"
+  if [ -n "$pgid" ] && ps -eo pgid= 2>/dev/null | grep -qw "$pgid"; then
+    kill -s TERM -- "-$pgid" 2>/dev/null
+    local _gi=0
+    while ps -eo pgid= 2>/dev/null | grep -qw "$pgid" && [ "$_gi" -lt 20 ]; do
+      sleep 0.1
+      _gi=$((_gi + 1))
+    done
+    kill -s KILL -- "-$pgid" 2>/dev/null
+  fi
 
   # Fail closed on unsaved work: `git worktree remove` refuses a dirty
   # worktree, and the session's commits live on the branch in shared .git
@@ -667,6 +672,16 @@ EOF
     done
     printf 'running|%s|%s|%s|%s|%s\n' "$branch" "$worktree" "$self" "$started" "$budget" > "$sdir/$slug"
     _gen_write "$slug"
+    # The session runs as its own process group — set -m makes the
+    # background job a group leader (pgid = pid), so the whole tree,
+    # orphaned children included, dies with one signal, at the budget and
+    # at quarantine alike; a parent-walk cannot reach orphans once their
+    # leader is reaped. Job-control notifications ("[1]+ Terminated")
+    # print on the set -m shell's stderr: this subshell discards it, and
+    # the exit code crosses through the runs dir — disown would silence
+    # the notifications but corrupts wait's rc, which is the exit contract.
+    (
+    set -m
     "$session_cmd" --workdir "$worktree" --trust \
       --prompt-file "$rund/handoff.md" \
       --agent swarm-worker \
@@ -675,6 +690,7 @@ EOF
       --output-dir "$rund/" \
       --output streaming > "$rund/log.txt" 2>&1 &
     local sess_pid=$!
+    printf '%s\n' "$sess_pid" > "$rund/session-pgid"
     # The watchdog babysits in its own background job: `wait` blocks on the
     # session alone, so a fast session never waits on a sleep, and the
     # watchdog dies (with its interval) as soon as the session is reaped.
@@ -690,20 +706,25 @@ EOF
         if [ "$over" -ge 300 ] && [ "$stage" -lt 2 ]; then
           stage=2
           printf 'budget watchdog: the session outlived its budget by %ss — killed\n' "$over" > "$rund/watchdog.txt"
-          _kill_tree "$sess_pid" KILL || rm -f "$rund/watchdog.txt"
+          kill -s KILL -- "-$sess_pid" 2>/dev/null || rm -f "$rund/watchdog.txt"
         elif [ "$over" -ge 0 ] && [ "$stage" -lt 1 ]; then
           stage=1
           printf 'budget watchdog: the session outlived its budget — terminated\n' > "$rund/watchdog.txt"
-          _kill_tree "$sess_pid" TERM || rm -f "$rund/watchdog.txt"
+          kill -s TERM -- "-$sess_pid" 2>/dev/null || rm -f "$rund/watchdog.txt"
         fi
         sleep 30
       done
     ) &
     local wd_pid=$!
     wait "$sess_pid"
-    rc=$?
+    printf '%s\n' "$?" > "$rund/session-rc"
     kill "$wd_pid" 2>/dev/null
     wait "$wd_pid" 2>/dev/null
+    ) 2>/dev/null
+    rc="$(cat "$rund/session-rc" 2>/dev/null)"
+    # A vanished rc means this wrapper's own inner subshell was killed —
+    # the session cannot be said to have finished.
+    [ -n "$rc" ] || rc=255
     local watchdog_note=""
     # rc != 0 is the watchdog's signature: a signalled process cannot exit
     # 0, so a note paired with rc 0 is a stale lie from a lost race, not a

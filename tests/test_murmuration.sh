@@ -52,6 +52,7 @@ while [ $# -gt 0 ]; do
 done
 cd "$wd" || exit 9
 echo "fake-session stdout line"
+if [ -n "${FAKE_CHILD:-}" ]; then ( sleep 60 ) & printf '%s\n' "$!" > "$od/child-pid"; fi
 [ -n "${FAKE_SLEEP:-}" ] && {
   sleep "$FAKE_SLEEP" &
   _sl=$!
@@ -239,6 +240,38 @@ state_file "$FIXTURE" never-done "running|swarm/never-done|/nowhere|999999|1|90"
 queue_file "$FIXTURE" only-blocked "true" "cluster-o" "never-done"
 murm "$FIXTURE" next
 assert_contains "$OUT" "every queued item waits on a dependency" "a fully blocked queue says so"
+
+# Quarantine kills the session's whole process group: a child that
+# outlives its exited leader holds the worktree path, and the retry that
+# replaces the item would hand it the new session's files to write into.
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" kill-tree "true" "cluster-x"
+HP="$(mktemp -d)"
+(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" FAKE_CHILD=1 FAKE_RC=2 "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
+wait_state "$FIXTURE" kill-tree quarantined
+CHILD="$(cat "$FIXTURE/.aether/swarm/runs/kill-tree/child-pid")"
+ok=""
+for i in $(seq 1 50); do
+  if ! ps -p "$CHILD" >/dev/null 2>&1; then ok=1; break; fi
+  sleep 0.1
+done
+[ -n "$ok" ] && pass "quarantine kills the session's surviving children" \
+  || fail "quarantine kills the session's surviving children" "pid $CHILD still alive"
+
+# The done path does not kill: a dev server the session leaves running is
+# a documented, accepted leak — the group kill belongs to quarantine alone.
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" spare-me "true" "cluster-x"
+HP="$(mktemp -d)"
+(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" FAKE_CHILD=1 FAKE_COMMIT=1 "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
+wait_state "$FIXTURE" spare-me done
+CHILD="$(cat "$FIXTURE/.aether/swarm/runs/spare-me/child-pid")"
+ps -p "$CHILD" >/dev/null 2>&1 \
+  && pass "a done session's surviving children are spared" \
+  || fail "a done session's surviving children are spared"
+kill "$CHILD" 2>/dev/null
 
 # A live session must not read STALE: the state records the wrapper subshell's
 # own PID ($BASHPID), not the parent's $$ — which exits right after `launched`

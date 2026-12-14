@@ -75,6 +75,16 @@ number. Their individual histories are preserved under
   before every commit and stand down when it no longer matches. `retry` re-mints before it
   cleans up (the old session retires during the launch prep, not after), and `done` removes the
   token — a lingering session re-reading an absent token retires too.
+- **murmuration: the quarantine kills the session's whole process group** — removing the
+  worktree from under a session never killed it: children that outlived their exited leader
+  kept the worktree path, and the observed collision had them write into the replacement retry
+  launched. The session now runs as its own process group (`set -m` makes it a group leader,
+  pgid = pid — with the job-control notifications discarded and the exit code carried through
+  the runs dir, because `disown` silences them but corrupts `wait`'s rc), and quarantine
+  terminates that group — TERM, a short poll for the group to empty, then KILL — guarded by a
+  process-membership check against pgid reuse. The budget watchdog signals the group too,
+  which reaches orphaned children the old parent-walk could not. The done path still kills
+  nothing: a dev server left running by a finished session is a documented, accepted leak.
 - **murmuration: a checkout wreck is no longer mistaken for a live worktree** — an interrupted
   `git worktree add` left a directory nothing registered, and the launcher's "worktree already
   exists" hid the difference between the two remedies (`prune` for a live one, `rm -rf` for a

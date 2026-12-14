@@ -82,8 +82,10 @@ wrapper subshell owns everything after the session exits:
   open a **draft** PR from the session's `PR_BODY.md` (a swarm item is never
   merge-ready before the human gate), mark the item `done`.
 - **exit 0 + verify red, or the session stopped early (time or price limit,
-  exit 3)** → write the parking note, mark the item `quarantined`, tear the
-  worktree down. A quarantined item is a bounded result, not a failure.
+  exit 3)** → write the parking note, mark the item `quarantined`, terminate the
+  session's whole process group (children that outlived their leader hold
+  the worktree path — a retry would hand them the replacement's files), tear
+  the worktree down. A quarantined item is a bounded result, not a failure.
 - **three quarantined items in a row from one cluster** → `murmuration status`
   prints a PAUSE warning: the items are probably coupled in a way intake
   missed. Stop widening; re-run intake.
@@ -125,11 +127,13 @@ signing is disabled in that worktree's local git config only. The budget
 measures the session, not the setup. The budget is also the wrapper's
 guarantee, not the session CLI's promise: a background watchdog terminates a
 session that outlives its budget (TERM at the limit, KILL after a grace
-period, best-effort down the process tree) even when the CLI ignores
-`--time-limit`, and the parking note says the watchdog stopped it. A dev
-server the session leaves running is not killed: the wrapper only owns the
-session, and a match on the worktree path would also hit an editor opened on
-it.
+period, to the session's whole process group) even when the CLI ignores
+`--time-limit`, and the parking note says the watchdog stopped it. The session
+runs as its own process group (`set -m`), which is also what lets the
+quarantine kill orphaned children a parent-walk could not reach. A dev
+server the session leaves running is not killed on the done path: the wrapper
+only owns the session, and a match on the worktree path would also hit an
+editor opened on it.
 
 Launch from a durable terminal: `next` returns immediately, but the wrapper
 subshell it leaves behind owns the exit contract — the push, the PR, the
@@ -165,8 +169,10 @@ never probed: this contract is its guarantee.
   parking note carries its last 10 lines, so end with the diagnosis, not the
   noise.
 - **Budget**: `--time-limit` must be honored, and a TERM must reach the
-  program's children — the wrapper's watchdog is only a backstop (TERM at the
-  budget, KILL after a grace period, best-effort down the process tree).
+  program's children — the wrapper's watchdog is only a backstop, and it
+  signals the whole process group (TERM at the budget, KILL after a grace
+  period). Children that escape the group (`setsid`, a daemon of their own)
+  answer to the contract clause above, not to the group kill.
 - **Generation**: the handoff names the item's `.aether/swarm/state/<slug>.gen`
   file — read it before every commit and every few minutes; if it no longer
   matches what you first read, a newer session has replaced you: stop, write

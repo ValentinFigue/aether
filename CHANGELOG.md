@@ -95,6 +95,12 @@ number. Their individual histories are preserved under
 
 ### Fixed
 
+- **`aether config set` refuses a key no plugin declares** — the warning said "it will be
+  ignored" while the `✓` and the file said the opposite, and the key was indeed never read
+  (the reporting machine wrote `[flock]` for `[murmuration]` and only found out later). The
+  refusal names the key, points at `aether config show` for the declared sections, and offers
+  `--force` as the explicit way through for genuinely custom keys. `config doctor` still
+  reports hand-written unknown keys.
 - **murmuration: every running item read STALE in `status`** — the state file recorded `$$`,
   which in a bash subshell is still the parent's PID, and the parent exits right after
   printing `launched`: the supervisor looked dead while its session worked, and a real

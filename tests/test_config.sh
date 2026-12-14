@@ -189,6 +189,26 @@ case "$(cat "$H3/.aether/config")" in
 esac
 assert_contains "$(cat "$H3/.aether/config")" "severity: red" "unset leaves the rest alone"
 
+# ── set refuses undeclared keys ──────────────────────────────────────────────
+# A misspelled section ([flock] for [murmuration]) used to print a warning,
+# then a ✓, then get ignored forever — the ✓ lied. Refusal is honest; --force
+# is the explicit way through for genuinely custom keys.
+suite "config set refuses undeclared keys"
+H4=$(mk)
+out=$(env HOME="$H4" bash "$CLI" config set flock.warmup_command "true" global 2>&1)
+rc=$?
+assert_exit 1 "$rc" "an undeclared key refuses to be set"
+assert_contains "$out" "no plugin declares flock.warmup_command" "the refusal names the key"
+assert_contains "$out" "aether config show" "the refusal names where the declared sections are"
+assert_contains "$out" -- "--force" "the refusal names the way through"
+[ ! -f "$H4/.aether/config" ] \
+  && pass "nothing was written for the refused key" \
+  || fail "nothing was written for the refused key" "$(head -3 "$H4/.aether/config")"
+env HOME="$H4" bash "$CLI" config set flock.warmup_command "true" --force global >/dev/null 2>&1
+assert_contains "$(cat "$H4/.aether/config")" "flock" "--force writes the custom key"
+out=$(env HOME="$H4" bash "$CLI" config set temper.severity red global 2>&1)
+assert_exit 0 "$?" "a declared key still sets normally"
+
 # ── pre-migration files are still read ───────────────────────────────────────
 # A machine that has not migrated must keep working, or an upgrade silently
 # resets everyone's thresholds to the defaults.

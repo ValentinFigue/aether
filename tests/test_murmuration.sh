@@ -51,6 +51,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 cd "$wd" || exit 9
+echo "fake-session stdout line"
 [ -n "${FAKE_SLEEP:-}" ] && sleep "$FAKE_SLEEP"
 if [ -n "$FAKE_COMMIT" ]; then
   echo fix > fix.txt
@@ -316,6 +317,21 @@ HP="$(mktemp -d)"
 wait_state "$FIXTURE" budget quarantined
 assert_contains "$(cat "$FIXTURE/.aether/swarm/state/budget")" "time or price limit" "exit 3 quarantines as a budget stop"
 assert_contains "$(cat "$FIXTURE/.aether/swarm/state/budget")" "cost: \$0.42" "the parking note carries the session cost"
+
+# The parking note carries the tail of the session log: a quarantined item
+# must say what killed it, not send the supervisor hunting for
+# runs/<slug>/log.txt by hand.
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" rc-two "true" "cluster-r"
+HP="$(mktemp -d)"
+(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" FAKE_RC=2 "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
+wait_state "$FIXTURE" rc-two quarantined
+assert_contains "$(cat "$FIXTURE/.aether/swarm/state/rc-two")" "session exited with status 2" "a status-2 exit quarantines with the reason"
+assert_contains "$(cat "$FIXTURE/.aether/swarm/state/rc-two")" "last lines of" "the parking note announces its log tail"
+assert_contains "$(cat "$FIXTURE/.aether/swarm/state/rc-two")" "fake-session stdout line" "the log tail carries the session's own output"
+murm "$FIXTURE" status
+assert_contains "$OUT" "fake-session stdout line" "status renders the log tail with the note"
 
 # A user-edited profile wins — the launch refuses and the item stays ready.
 make_fixture

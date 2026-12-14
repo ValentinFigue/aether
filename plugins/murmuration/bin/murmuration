@@ -267,13 +267,18 @@ _install_profile() {
 #   anything else              → parking note, quarantined, teardown
 _quarantine() { # <slug> <branch> <worktree> <started> <budget> <rundir> <why>
   local slug="$1" branch="$2" wt="$3" started="$4" budget="$5" rund="$6" why="$7"
-  local sdir cost where kept=""
+  local sdir cost where log_tail="" kept=""
   sdir="$(_sdir)"
 
   # The parking note's evidence is collected before the teardown clears the
-  # launcher's own copies of it.
+  # launcher's own copies of it. The log tail rides along because the note
+  # is the supervisor's only mandated read: a quarantined item that says
+  # "status 2" with no evidence sends the supervisor hunting for
+  # runs/<slug>/log.txt by hand.
   cost="$(sed -n 's/.*"cost_usd": *\([0-9.]*\).*/cost: $\1/p' "$rund/export.json" 2>/dev/null | sed -n '1p')"
   where="$(sed -n '/^## Where this stands/,$p' "$wt/PR_BODY.md" 2>/dev/null | head -8)"
+
+  [ -s "$rund/log.txt" ] && log_tail="$(tail -n 10 "$rund/log.txt")"
 
   # Fail closed on unsaved work: `git worktree remove` refuses a dirty
   # worktree, and the session's commits live on the branch in shared .git
@@ -290,6 +295,10 @@ _quarantine() { # <slug> <branch> <worktree> <started> <budget> <rundir> <why>
   # observe `quarantined` while the worktree still stood.
   { printf 'quarantined|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget"
     printf '%s\n' "$why"
+    if [ -n "$log_tail" ]; then
+      printf 'last lines of %s/log.txt:\n' "$rund"
+      printf '%s\n' "$log_tail"
+    fi
     [ -n "$cost" ] && printf '%s\n' "$cost"
     [ -n "$where" ] && printf '%s\n' "$where"
     [ -n "$kept" ] && printf '%s\n' "$kept"

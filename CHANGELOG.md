@@ -66,6 +66,12 @@ number. Their individual histories are preserved under
   naming the missing flags and the way out (`--session-command=<adapter>`). A custom
   session command is never probed: it implements the documented contract, and a `--help`
   probe there would give false negatives. `next --dry-run` warns instead of refusing.
+- **murmuration: the parking note said why an item died, not what it said** —
+  `session exited with status 2` was the whole note, and the evidence (the argparse error,
+  on the machine that reported it) lived in `runs/<slug>/log.txt`, a file the supervisor
+  had to know about. The note now carries the last 10 lines of the log, announced as
+  `last lines of …/log.txt` — the quarantined item is self-explanatory, which is the
+  stated purpose of the mechanism.
 
 ## [1.8.0] — 2026-07-31
 

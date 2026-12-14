@@ -53,6 +53,11 @@ number. Their individual histories are preserved under
   agree on) — and the parking note says the watchdog stopped it. The watchdog babysits in its
   own background job so a fast session never waits on a poll interval, and it writes its note
   before signalling: the launcher's `wait` returns the instant the session dies.
+- **murmuration: `session_command` is a config key** — customizing the session binary used to mean
+  retyping `--session-command` at every launch (the machine that reported it wrote a `flock-launch`
+  wrapper as a workaround). The key lives under `[murmuration]`, degrades to `vibe` without the
+  aether CLI, and the flag still overrides it for one launch. The plugin's config is now eight
+  keys.
 - **`/address-pr` (temper)** — resolve every reviewer comment on an open PR. Gathers the
   threads with their resolution state (GraphQL, so resolved and outdated ones are skipped
   and named, not re-addressed), presents a resolution plan — one conventional commit per

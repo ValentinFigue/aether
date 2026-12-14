@@ -304,6 +304,23 @@ assert_contains "$OUT" "lacks --prompt-file" "the probe does not match --system-
 murm "$FIXTURE" next --dry-run --session-command=/nonexistent-command
 assert_contains "$OUT" "would launch probe-me" "a custom session command is not probed"
 
+# `session_command` is a config key, not a flag to retype at every launch:
+# an aether on the PATH supplies it, and the flag overrides it once.
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" cfg-session "true" "cluster-c"
+CFGDIR="$(mktemp -d)"
+cat > "$CFGDIR/aether" <<'EOS'
+#!/bin/bash
+printf 'session_command: %s\n' "${FAKE_CFG_SESSION:-}"
+EOS
+chmod +x "$CFGDIR/aether"
+HP="$(mktemp -d)"
+OUT="$(cd "$FIXTURE" && env HOME="$HP" PATH="$CFGDIR:$MINPATH" FAKE_CFG_SESSION="$FAKE" "$MURM" next --dry-run 2>&1)"
+assert_contains "$OUT" "session:   $FAKE" "the session_command key drives the launch"
+OUT="$(cd "$FIXTURE" && env HOME="$HP" PATH="$CFGDIR:$MINPATH" FAKE_CFG_SESSION="$FAKE" "$MURM" next --dry-run --session-command=other-cmd 2>&1)"
+assert_contains "$OUT" "session:   other-cmd" "the --session-command flag overrides the key"
+
 suite "murmuration — next: the exit contract"
 
 # Clean exit, verify green → branch pushed to origin, state done, worktree kept.

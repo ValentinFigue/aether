@@ -124,14 +124,15 @@ it.
 
 ## Config
 
-Seven keys live under `[murmuration]` (see the manifest for the full schema
+Eight keys live under `[murmuration]` (see the manifest for the full schema
 with defaults): `enabled`, `queue` (`dir` in v1; `linear` is reserved for the
 multi-user flip and reads as unsupported), `max_parallel`, `budget_minutes`,
-`price`, `branch_prefix` and `warmup_command`. Everything degrades to the
-documented defaults without the aether CLI. The swarm's directories are not
-settings: the queue is `.aether/swarm/queue/` (committed), state and runs are
-`.aether/swarm/state/` and `.aether/swarm/runs/` (gitignored), all relative to
-the repo root.
+`price`, `branch_prefix`, `warmup_command` and `session_command`. The
+`--session-command` flag overrides the key for one launch. Everything
+degrades to the documented defaults without the aether CLI. The swarm's
+directories are not settings: the queue is `.aether/swarm/queue/`
+(committed), state and runs are `.aether/swarm/state/` and
+`.aether/swarm/runs/` (gitignored), all relative to the repo root.
 
 The gitignore rules are part of the contract, and they are precise — only
 those two state directories, never a blanket `.aether/*`. A blanket rule

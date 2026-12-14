@@ -67,3 +67,7 @@ config.branch_prefix.used_by: /flock-next /flock-status
 config.warmup_command.default:
 config.warmup_command.doc: Command run once per worktree before the session starts (deps warm-up) — the budget clock starts after it, so first-sync slowness never eats the budget
 config.warmup_command.used_by: /flock-next
+
+config.session_command.default: vibe
+config.session_command.doc: The headless session binary next and retry launch — an adapter implementing the session command contract; the --session-command flag overrides it per launch
+config.session_command.used_by: /flock-next

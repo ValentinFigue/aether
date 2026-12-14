@@ -525,7 +525,7 @@ _launch() { # <slug> <session_cmd> <dry_run>
   [ -n "$budget" ] || budget="$(_cfg budget_minutes 90)"
   price="$(_qheader "$slug" price)"
   [ -n "$price" ] || price="$(_cfg price 5)"
-  [ -n "$session_cmd" ] || session_cmd=vibe
+  [ -n "$session_cmd" ] || session_cmd="$(_cfg session_command vibe)"
   # Refuse before anything is created: a malformed header would otherwise break
   # the launch arithmetic with a worktree already on disk.
   case "$budget" in *[!0-9]*) _die "budget_minutes is not a whole number: $budget" ;; esac

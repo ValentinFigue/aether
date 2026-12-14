@@ -70,4 +70,7 @@ the time or price limit, a failed push — parks the item: the parking note
 (stop reason, cost, the session's own where-this-stands) goes into its state
 file and the worktree is torn down. When the user asks what happened to an
 item, `murmuration status` is the answer; for a quarantined one, read the
-parking note before proposing anything.
+parking note before proposing anything. `murmuration retry <slug>` is the
+honest way to relaunch a quarantined item: it archives the parking note under
+`.aether/swarm/state/parking/`, deletes the branch and relaunches — and
+refuses when the branch has commits (unreviewed work, not an item to rerun).

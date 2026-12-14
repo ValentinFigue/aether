@@ -333,6 +333,60 @@ assert_contains "$(cat "$FIXTURE/.aether/swarm/state/rc-two")" "fake-session std
 murm "$FIXTURE" status
 assert_contains "$OUT" "fake-session stdout line" "status renders the log tail with the note"
 
+# `retry` replaces the four-step relaunch ritual: archive the note, drop the
+# state, remove the worktree, delete the branch — each step used to be a
+# refusal naming none of the others.
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" retry-me "true" "cluster-y"
+HP="$(mktemp -d)"
+(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" FAKE_RC=2 "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
+wait_state "$FIXTURE" retry-me quarantined
+OUT="$(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" "$MURM" retry retry-me --session-command="$FAKE" 2>&1)"
+assert_exit 0 $? "retry accepts a quarantined item"
+assert_contains "$OUT" "retrying retry-me" "retry announces what it does"
+assert_contains "$OUT" "parking/" "retry says where the note went"
+wait_state "$FIXTURE" retry-me done
+assert_contains "$(cat "$FIXTURE/.aether/swarm/state/retry-me")" "done|swarm/retry-me" "the retried item lands in done"
+ls "$FIXTURE/.aether/swarm/state/parking/" | grep -q '^retry-me-' \
+  && pass "the parking note is archived under state/parking/" \
+  || fail "the parking note is archived under state/parking/"
+grep -q "session exited with status 2" "$FIXTURE/.aether/swarm/state/parking/"retry-me-* \
+  && pass "the archived note keeps the quarantine evidence" \
+  || fail "the archived note keeps the quarantine evidence"
+git -C "$FIXTURE-origin.git" rev-parse --verify -q refs/heads/swarm/retry-me >/dev/null \
+  && pass "the retried item pushed its branch" \
+  || fail "the retried item pushed its branch"
+murm "$FIXTURE" status
+assert_contains "$OUT" "0 quarantined" "the retried item no longer counts as quarantined"
+
+# The load-bearing guard: a quarantined item whose branch has commits is work
+# a human has not reviewed — retry refuses it, and the state stays untouched.
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" has-work "true" "cluster-w"
+HP="$(mktemp -d)"
+(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" FAKE_COMMIT=1 FAKE_RC=2 "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
+wait_state "$FIXTURE" has-work quarantined
+OUT="$(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" "$MURM" retry has-work --session-command="$FAKE" 2>&1)"
+assert_exit 1 $? "retry refuses a branch with commits"
+assert_contains "$OUT" "has commits — that is work to review" "the refusal names the guard"
+assert_contains "$(head -1 "$FIXTURE/.aether/swarm/state/has-work")" "quarantined" "the state is left in place"
+
+# Retry is for quarantined items only — done, running and stateless items
+# are refused, each with the state it is in.
+make_fixture
+make_fake_session
+queue_file "$FIXTURE" clean-done "true" "cluster-d"
+queue_file "$FIXTURE" no-state "true" "cluster-n"
+state_file "$FIXTURE" clean-done "done|swarm/clean-done|/nonexistent-wt|1|1|90"
+OUT="$(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" "$MURM" retry clean-done 2>&1)"
+assert_exit 1 $? "retry refuses a done item"
+assert_contains "$OUT" "is done, not quarantined" "the refusal names the state"
+OUT="$(cd "$FIXTURE" && env HOME="$HP" PATH="$MINPATH" "$MURM" retry no-state 2>&1)"
+assert_exit 1 $? "retry refuses an item with no state"
+assert_contains "$OUT" "no session state" "the refusal says there is nothing to retry"
+
 # A user-edited profile wins — the launch refuses and the item stays ready.
 make_fixture
 make_fake_session

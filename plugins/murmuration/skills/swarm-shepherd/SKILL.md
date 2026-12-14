@@ -94,7 +94,10 @@ running.
 Produce the local instruction, phrased generically: "start the next N items
 with your local swarm launcher". Never name the launcher's implementation or
 commands in anything you write outside this session — the deployed artifacts
-stay self-contained.
+stay self-contained. Relaunching a quarantined item goes through the
+launcher's own retry path, never through hand-editing its state: the launcher
+archives the parking note, refuses when the branch holds unreviewed commits,
+and cleans up before relaunching.
 
 ## status — the mirror loop
 

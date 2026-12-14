@@ -10,12 +10,13 @@
 # Usage:
 #   murmuration status            render every queue item and session
 #   murmuration next [--dry-run] [--slug=<slug>] [--session-command=<cmd>]
+#   murmuration retry <slug> [--session-command=<cmd>]
 #   murmuration prune [--dry-run]
 #
-# `status` and `prune` are local-only. `next` touches the network twice, both
-# after the session ends cleanly: the push and the PR. The session itself can
-# never push — its agent profile denies `git push` and `gh pr` at the tool
-# layer, and the launcher never runs it with approval bypassed.
+# `status` and `prune` are local-only. `next` and `retry` touch the network
+# twice, both after the session ends cleanly: the push and the PR. The session
+# itself can never push — its agent profile denies `git push` and `gh pr` at
+# the tool layer, and the launcher never runs it with approval bypassed.
 set -u
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -383,20 +384,32 @@ _cmd_next() {
     _die "murmuration is disabled for this project. Run 'aether enable murmuration' to re-enable." ;;
   esac
 
-  local qdir sdir rdir; qdir="$(_qdir)"; sdir="$(_sdir)"; rdir="$(_rdir)"
+  local qdir; qdir="$(_qdir)"
 
   if [ -n "$slug" ]; then
     [ -f "$qdir/$slug.md" ] || _die "no queue file for $slug"
-    if [ -f "$sdir/$slug" ]; then
-      printf 'refusing: %s already has a session (state file present)\n' "$slug"
-      return 0
-    fi
   else
     slug="$(_ready_first)"
     if [ -z "$slug" ]; then
       printf 'nothing to launch: no ready item in the queue\n'
       return 0
     fi
+  fi
+
+  _launch "$slug" "$session_cmd" "$dry_run"
+}
+
+# The shared launch path — everything from the full-flock check to `launched`.
+# `next` and `retry` both end here; the item must have no state file on entry
+# (retry archives the quarantined state before it gets here, so this firing
+# means a plain double-launch).
+_launch() { # <slug> <session_cmd> <dry_run>
+  local slug="$1" session_cmd="$2" dry_run="$3"
+  local qdir sdir rdir; qdir="$(_qdir)"; sdir="$(_sdir)"; rdir="$(_rdir)"
+
+  if [ -f "$sdir/$slug" ]; then
+    printf 'refusing: %s already has a session (state file present)\n' "$slug"
+    return 0
   fi
 
   # A refusal is the flock saying it is full — exit 0, not an error.
@@ -541,6 +554,55 @@ EOF
     "$slug" "$branch" "$worktree" "$budget" "$price"
 }
 
+# ── retry ────────────────────────────────────────────────────────────────────
+
+# Relaunching a quarantined item without the four-step ritual it used to
+# demand (archive the note, drop the state, remove the worktree, delete the
+# branch — a refusal at each step, none naming the next). The load-bearing
+# guard is the branch: commits on it are work a human has not reviewed, and
+# that is not an item to run again.
+_cmd_retry() { # <slug> [--session-command=<cmd>]
+  local slug="" session_cmd="" a
+  for a in "$@"; do
+    case "$a" in
+      --session-command=*) session_cmd="${a#--session-command=}" ;;
+      --help) _usage; return 0 ;;
+      *) [ -n "$slug" ] || slug="$a" ;;
+    esac
+  done
+  [ -n "$slug" ] || _die "usage: murmuration retry <slug>"
+  case "$(_cfg enabled true)" in false|off|no|0)
+    _die "murmuration is disabled for this project. Run 'aether enable murmuration' to re-enable." ;;
+  esac
+
+  local qdir sdir; qdir="$(_qdir)"; sdir="$(_sdir)"
+  [ -f "$qdir/$slug.md" ] || _die "no queue file for $slug"
+  [ -f "$sdir/$slug" ] || _die "$slug has no session state — nothing to retry"
+  local state branch wt _rp _rs _rb
+  _state_read "$slug" state branch wt _rp _rs _rb
+  [ "$state" = quarantined ] \
+    || _die "$slug is $state, not quarantined — retry is for quarantined items"
+  if [ -n "$wt" ] && [ -e "$wt" ]; then
+    _die "worktree $wt still exists — the parking note says why it was kept; resolve it by hand first"
+  fi
+  local base
+  if git show-ref --verify --quiet "refs/heads/$branch"; then
+    base="$(git merge-base "$branch" HEAD)"
+    if [ "$(git rev-list --count "$base..$branch")" -gt 0 ]; then
+      _die "branch $branch has commits — that is work to review, not an item to rerun"
+    fi
+  fi
+
+  # Validated: archive the note, drop the branch, hand the item back to the
+  # launch path. The archived note keeps the quarantine's evidence for the
+  # campaign's lifetime.
+  mkdir -p "$sdir/parking"
+  mv "$sdir/$slug" "$sdir/parking/$slug-$(date +%s)"
+  git show-ref --verify --quiet "refs/heads/$branch" && git branch -d "$branch" >/dev/null
+  printf 'retrying %s — parking note archived under %s/parking/\n' "$slug" "$sdir"
+  _launch "$slug" "$session_cmd" 0
+}
+
 # ── prune ────────────────────────────────────────────────────────────────────
 
 _cmd_prune() {
@@ -582,12 +644,14 @@ Usage:
   murmuration status                     render every queue item and session
   murmuration next [--dry-run] [--slug=<slug>] [--session-command=<cmd>]
                                          launch the top ready queue item
+  murmuration retry <slug> [--session-command=<cmd>]
+                                         relaunch a quarantined item
   murmuration prune [--dry-run]           remove worktrees of done items
   murmuration profile                    print the swarm-worker session policy
 
-status and prune are local-only; next pushes and opens a PR, and only after
-the session finished cleanly and its verify command passed. profile prints
-what next installs into ~/.vibe/agents/ on first use.
+status and prune are local-only; next and retry push and open a PR, and only
+after the session finished cleanly and its verify command passed. profile
+prints what next installs into ~/.vibe/agents/ on first use.
 EOF
 }
 
@@ -601,13 +665,14 @@ main() {
   # The repo root is needed by everything that touches the flock; `profile`
   # and `help` are repo-independent and must print anywhere.
   case "${1:-status}" in
-    status|next|prune)
+    status|next|retry|prune)
       _ROOT_CACHE="$(git rev-parse --show-toplevel 2>/dev/null)" \
         || _die "not inside a git repository" ;;
   esac
   case "${1:-status}" in
     status) _cmd_status ;;
     next) shift; _cmd_next "$@" ;;
+    retry) shift; _cmd_retry "$@" ;;
     prune) shift; _cmd_prune "$@" ;;
     profile) _profile ;;
     help|-h|--help) _usage ;;

@@ -73,6 +73,12 @@ wrapper subshell owns everything after the session exits:
   prints a PAUSE warning: the items are probably coupled in a way intake
   missed. Stop widening; re-run intake.
 
+A quarantined item is not a dead end. `murmuration retry <slug>` archives the
+parking note under `.aether/swarm/state/parking/`, deletes the branch and
+relaunches the item — refusing first if the branch has commits (work a human
+has not reviewed is not an item to rerun) or the worktree is still standing
+(the parking note says why it was kept).
+
 ## The session policy — `swarm-worker`
 
 `next` installs the swarm-worker profile into `~/.vibe/agents/

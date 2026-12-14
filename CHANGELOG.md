@@ -24,6 +24,13 @@ number. Their individual histories are preserved under
   warning. `swarm-shepherd` is the Work-side supervisor skill: intake (swarmability check, drafts behind a chat
   approval gate), launch, the Linear status mirror, the daily digest, close-out. No hooks, nothing server-side, and
   `queue: linear` is reserved in the config schema so the multi-user flip stays a config change.
+- **murmuration: `murmuration retry <slug>`** — relaunching a quarantined item used to be a four-step
+  ritual (archive the note, drop the state, remove the worktree, delete the branch), each step its
+  own refusal, none naming the next. Retry does all four: it archives the parking note under
+  `.aether/swarm/state/parking/`, refuses first when the branch holds commits (work a human has not
+  reviewed is not an item to rerun) or the worktree is still standing, deletes the branch and hands
+  the item back to the same launch path `next` uses. The launch path itself is now one function
+  shared by both commands.
 - **`/address-pr` (temper)** — resolve every reviewer comment on an open PR. Gathers the
   threads with their resolution state (GraphQL, so resolved and outdated ones are skipped
   and named, not re-addressed), presents a resolution plan — one conventional commit per

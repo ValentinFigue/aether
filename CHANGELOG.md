@@ -57,6 +57,15 @@ number. Their individual histories are preserved under
   report wants. `$BASHPID` was the obvious fix and is not used: macOS CI runs bash 3.2,
   where it does not exist. State files written before the upgrade keep the stale parent
   PID and age out as their items finish.
+- **murmuration: a session CLI without the launcher's flags was launched anyway** — the
+  launcher passes `--prompt-file`, `--time-limit`, `--output-dir` and `--max-price`, and a
+  CLI that does not know them dies in status 2 with an argparse error nothing connects to
+  the launcher: on the machine that reported it, every item was quarantined instantly with
+  zero budget spent. The launcher now feature-detects the default `vibe` before creating
+  anything — `command -v` first, then `vibe --help` for the three flags — and refuses
+  naming the missing flags and the way out (`--session-command=<adapter>`). A custom
+  session command is never probed: it implements the documented contract, and a `--help`
+  probe there would give false negatives. `next --dry-run` warns instead of refusing.
 
 ## [1.8.0] — 2026-07-31
 

@@ -203,6 +203,51 @@ else
 fi
 wait_state "$FIXTURE" live-one done
 
+# A default `vibe` lacking the launcher's flags is refused up front — not
+# launched and quarantined with an argparse error nobody connects to the
+# launcher. The probe names the missing flags and the way out.
+make_fixture
+queue_file "$FIXTURE" probe-me "true" "cluster-pr"
+VIBEDIR="$(mktemp -d)"
+printf '#!/bin/bash\nprintf "usage: vibe [-p prompt] [-c]\\n"\n' > "$VIBEDIR/vibe"
+chmod +x "$VIBEDIR/vibe"
+HP="$(mktemp -d)"
+OUT="$(cd "$FIXTURE" && env HOME="$HP" PATH="$VIBEDIR:$MINPATH" "$MURM" next 2>&1)"
+assert_exit 1 $? "a flagless session CLI refuses to launch"
+assert_contains "$OUT" "lacks --prompt-file" "the refusal names the first missing flag"
+assert_contains "$OUT" -- "--time-limit" "the refusal names every missing flag"
+assert_contains "$OUT" "--session-command=<adapter>" "the refusal names the way out"
+[ ! -f "$FIXTURE/.aether/swarm/state/probe-me" ] \
+  && pass "a refused probe leaves the item ready (no state written)" \
+  || fail "a refused probe leaves the item ready (no state written)"
+[ ! -d "$(dirname "$FIXTURE")/$(basename "$FIXTURE")-probe-me" ] \
+  && pass "a refused probe creates no worktree" \
+  || fail "a refused probe creates no worktree"
+
+# The same probe on a dry-run warns but exits 0 — dry-run plans, it does not
+# launch — and a CLI with the flags passes silently.
+OUT="$(cd "$FIXTURE" && env HOME="$HP" PATH="$VIBEDIR:$MINPATH" "$MURM" next --dry-run 2>&1)"
+assert_exit 0 $? "dry-run still plans with a flagless session CLI"
+assert_contains "$OUT" "warning: session CLI vibe lacks" "dry-run warns about the flagless CLI"
+VIBEDIR2="$(mktemp -d)"
+printf '#!/bin/bash\nprintf "  --prompt-file <PATH>\\n  --time-limit <SECONDS>\\n  --output-dir <DIR>\\n  --system-prompt-file <PATH>\\n"\n' > "$VIBEDIR2/vibe"
+chmod +x "$VIBEDIR2/vibe"
+OUT="$(cd "$FIXTURE" && env HOME="$HP" PATH="$VIBEDIR2:$MINPATH" "$MURM" next --dry-run 2>&1)"
+assert_exit 0 $? "dry-run exits 0 with a capable session CLI"
+if printf '%s' "$OUT" | grep -q "warning: session CLI"; then
+  fail "a capable session CLI draws no warning" "$(printf '%s' "$OUT" | tail -1)"
+else
+  pass "a capable session CLI draws no warning"
+fi
+# --system-prompt-file must not satisfy the --prompt-file probe.
+printf '#!/bin/bash\nprintf "  --system-prompt-file <PATH>\\n  --time-limit <SECONDS>\\n  --output-dir <DIR>\\n"\n' > "$VIBEDIR2/vibe"
+OUT="$(cd "$FIXTURE" && env HOME="$HP" PATH="$VIBEDIR2:$MINPATH" "$MURM" next --dry-run 2>&1)"
+assert_contains "$OUT" "lacks --prompt-file" "the probe does not match --system-prompt-file as --prompt-file"
+# A custom session command is never probed: the documented contract is its
+# own guarantee, and a --help probe there would give false negatives.
+murm "$FIXTURE" next --dry-run --session-command=/nonexistent-command
+assert_contains "$OUT" "would launch probe-me" "a custom session command is not probed"
+
 suite "murmuration — next: the exit contract"
 
 # Clean exit, verify green → branch pushed to origin, state done, worktree kept.

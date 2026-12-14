@@ -415,6 +415,35 @@ _cmd_next() {
   case "$budget" in *[!0-9]*) _die "budget_minutes is not a whole number: $budget" ;; esac
   case "$price" in *[!0-9.]*) _die "price is not a number: $price" ;; esac
 
+  # Feature-detect the session CLI before anything is created: a launcher
+  # that passes flags the CLI does not know kills every item in status 2
+  # with an argparse error nobody connects to the launcher. The probe runs
+  # only for the default `vibe` — a custom --session-command implements the
+  # documented contract, and a --help probe there gives false negatives.
+  # Dry-run warns instead of refusing: it plans, it does not launch.
+  if [ "$session_cmd" = vibe ]; then
+    local probe_help probe_missing="" _pf
+    if ! command -v "$session_cmd" >/dev/null 2>&1; then
+      if [ "$dry_run" -eq 1 ]; then
+        printf 'warning: session CLI %s not found on PATH — a real launch would refuse\n' "$session_cmd"
+      else
+        _die "session CLI '$session_cmd' not found on PATH — install it, or pass --session-command=<cmd>"
+      fi
+    else
+      probe_help="$("$session_cmd" --help 2>&1 || true)"
+      for _pf in --prompt-file --time-limit --output-dir; do
+        printf '%s\n' "$probe_help" | grep -q -- " $_pf" || probe_missing="$probe_missing $_pf"
+      done
+      if [ -n "$probe_missing" ]; then
+        if [ "$dry_run" -eq 1 ]; then
+          printf 'warning: session CLI %s lacks%s — a real launch would refuse (session command contract, README)\n' "$session_cmd" "$probe_missing"
+        else
+          _die "session CLI '$session_cmd' lacks$probe_missing — it cannot run a swarm session; upgrade it or pass --session-command=<adapter>"
+        fi
+      fi
+    fi
+  fi
+
   local branch worktree
   branch="$(_cfg branch_prefix swarm/)$slug"
   worktree="$(_worktree_path "$slug")"

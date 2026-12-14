@@ -122,6 +122,42 @@ server the session leaves running is not killed: the wrapper only owns the
 session, and a match on the worktree path would also hit an editor opened on
 it.
 
+## The session command contract
+
+`session_command` (or `--session-command`) can point at any program that
+implements this contract — the adapter is officially supported, and the
+default `vibe` is feature-detected at launch while a custom command is
+never probed: this contract is its guarantee.
+
+**The invocation** — argv, in order, every launch:
+
+```bash
+<session_command> --workdir <worktree> --trust \
+  --prompt-file runs/<slug>/handoff.md \
+  --agent swarm-worker \
+  --time-limit <budget_minutes × 60> \
+  --max-price <price> \
+  --output-dir runs/<slug>/ \
+  --output streaming
+```
+
+- **Exit codes**: `0` — the session finished; `3` — the session stopped at
+  its own time or price limit; anything else — the item is quarantined with
+  the status. Only after rc `0` is `export.json` read: an
+  `{"outcome": "finished"}` that is absent or different quarantines the item.
+- **Streams**: stdout and stderr are captured to `runs/<slug>/log.txt`; the
+  parking note carries its last 10 lines, so end with the diagnosis, not the
+  noise.
+- **Budget**: `--time-limit` must be honored, and a TERM must reach the
+  program's children — the wrapper's watchdog is only a backstop (TERM at the
+  budget, KILL after a grace period, best-effort down the process tree).
+- **Verify**: after a clean exit the wrapper re-runs the queue file's
+  `verify:` command in `bash -c` from the worktree; its output is discarded,
+  its exit code decides `done` or quarantined.
+- **Side of the wall**: the session never pushes and never opens PRs — its
+  agent profile denies both, and the launcher does them only after the exit
+  contract says `done`.
+
 ## Config
 
 Eight keys live under `[murmuration]` (see the manifest for the full schema

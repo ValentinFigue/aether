@@ -58,6 +58,13 @@ number. Their individual histories are preserved under
   wrapper as a workaround). The key lives under `[murmuration]`, degrades to `vibe` without the
   aether CLI, and the flag still overrides it for one launch. The plugin's config is now eight
   keys.
+- **murmuration: the session command contract is documented** — writing the SwarmClip adapter
+  meant reading the launcher's source: the argv, the exit codes (0 finished, 3 at the limit,
+  anything else quarantined), that `export.json` is read only after rc 0, that verify is re-run
+  from the worktree, that stdout lands in `log.txt`. A README section now states the whole
+  contract, including the two clauses the watchdog added: honor `--time-limit`, and forward TERM
+  to your children. Adapters are officially supported — that mechanism is what saved the
+  reporting launch.
 - **`/address-pr` (temper)** — resolve every reviewer comment on an open PR. Gathers the
   threads with their resolution state (GraphQL, so resolved and outdated ones are skipped
   and named, not re-addressed), presents a resolution plan — one conventional commit per

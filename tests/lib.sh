@@ -289,3 +289,7 @@ wait_state() { # <repo> <slug> <prefix> — poll until the state line starts wit
   done
   return 1
 }
+
+# mk — the same throwaway directory as new_home, under the short name the
+# config and doctor test files use for their fixtures.
+mk() { new_home; }

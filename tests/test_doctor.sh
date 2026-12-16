@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
-# tests/test_doctor.sh — `aether doctor`, `aether trust list|prune`.
-#
-# Every check here is tested against the state of an actual bug from v1.1.0, not a
-# synthetic stand-in. The point of the command is that all of those states were
-# invisible: the tool reported success and had done nothing.
+# tests/test_doctor.sh — `aether doctor` against the states of real bugs from
+# v1.1.0: missing scripts, duplicate hooks, unregistered MCP servers, a moved
+# clone, stale palette entries, the pre-1.0 layout, failing gates, missing
+# permissions, trust. The --fix and backend-equivalence suites live in
+# test_doctor_fix.sh. Every check here is tested against the state of an
+# actual bug, not a synthetic stand-in: the point of the command is that all
+# of those states were invisible.
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 . "$REPO/tests/lib.sh"
 
 CLI="$REPO/bin/aether"
-
-FAKE=()
-mk() { local d; d=$(mktemp -d); FAKE+=("$d"); printf '%s' "$d"; }
-cleanup() { for d in "${FAKE[@]:-}"; do [ -n "$d" ] && rm -rf "$d"; done; }
-trap cleanup EXIT
 
 # The doctor reports on the current directory as well as HOME, so every run needs a
 # neutral one — inside the repo it would see the repo's own .aether/.
@@ -119,138 +116,5 @@ mv "$H/.aether/manifest.new" "$H/.aether/manifest"
 printf '{"mcpServers":{"bonsai-py":{"type":"stdio","command":"","args":[]},"bonsai-ts":{"type":"stdio","command":"","args":[]}}}\n' > "$H/.claude.json"
 assert_contains "$(dr "$H" --install)" "empty command" "an empty command is reported"
 
-# ── a moved clone ────────────────────────────────────────────────────────────
-# bonsai's MCP servers reference the clone by absolute path, and `aether update`
-# re-runs from it, so a moved clone breaks both — silently.
-suite "a moved clone"
-H=$(fresh)
-sed 's|^repo=.*|repo=/nonexistent/aether-clone|' "$H/.aether/manifest" > "$H/.aether/manifest.new"
-mv "$H/.aether/manifest.new" "$H/.aether/manifest"
-out=$(dr "$H" --install); e=$?
-assert_exit 1 "$e" "a missing clone is a problem, not a warning"
-assert_contains "$out" "the recorded clone is gone" "the missing clone is reported"
-assert_contains "$out" "aether update needs it"     "…with what it breaks"
-
-# ── a command from before the rename, still in the palette ───────────────────
-suite "a stale command still in the palette"
-H=$(fresh)
-printf 'stale\n' > "$H/.claude/commands/autocritic.md"
-printf 'stale\n' > "$H/.claude/commands/cairn-commit.md"
-out=$(dr "$H" --install)
-assert_contains "$out" "still in the palette" "stale commands are reported"
-assert_contains "$out" "autocritic.md"        "…by name"
-
-# ── a machine that never migrated ────────────────────────────────────────────
-suite "the pre-1.0 layout still on disk"
-H=$(fresh)
-mkdir -p "$H/.local/share/aether"
-printf 'auto_nudge_lines: 400\n' > "$H/.claude/temper.config"
-out=$(dr "$H" --install)
-assert_contains "$out" "pre-1.0 layout is still on disk" "leftovers are reported"
-assert_contains "$out" "aether migrate"                  "…pointing at the fix"
-
-# ── a gate that does not parse ───────────────────────────────────────────────
-# A corrupt gate is silently skipped by the dispatcher, by design — the
-# alternative locks the user out of every tool call. So something has to say so.
-suite "a gate that fails to parse"
-H=$(fresh)
-printf 'gate_cairn() { if [ \n' > "$H/.aether/hooks/gates/enforce-cairn.sh"
-out=$(dr "$H" --install)
-assert_contains "$out" "fail to parse" "the broken gate is reported"
-assert_contains "$out" "enforce-cairn.sh" "…by name"
-
-# ── permissions ──────────────────────────────────────────────────────────────
-suite "permissions missing from settings.json"
-H=$(fresh)
-python3 - "$H" <<'PYEOF'
-import json, sys
-f = sys.argv[1] + "/.claude/settings.json"
-d = json.load(open(f))
-d.setdefault("permissions", {})["allow"] = ["Read"]
-json.dump(d, open(f, "w"), indent=2)
-PYEOF
-out=$(dr "$H" --install)
-assert_contains "$out" "permissions missing" "missing permissions are reported"
-assert_contains "$out" "Bash" "…naming which"
-
-# ── trust ────────────────────────────────────────────────────────────────────
-# Entries accumulated for every project ever trusted and nothing pruned them, so a
-# path deleted months ago still granted consent if a directory reappeared there.
-suite "trust list and prune"
-H=$(fresh)
-P1=$(mk); P2=$(mk); P3=$(mk)
-for d in "$P1" "$P2" "$P3"; do
-  mkdir -p "$d/.aether"; printf '[project]\ntest: echo hi\n' > "$d/.aether/config"
-  ( cd "$d" && env HOME="$H" bash "$CLI" trust >/dev/null 2>&1 )
-done
-printf 'lint: edited by hand\n' >> "$P2/.aether/config"     # → changed
-rm -rf "$P3"                                                # → dead
-
-out=$(at "$H" trust list)
-assert_contains "$out" "ok " "trust list shows an unchanged project"
-assert_contains "$out" "changed" "…one edited since"
-assert_contains "$out" "dead"    "…and one whose directory is gone"
-
-out=$(dr "$H" --config)
-assert_contains "$out" "no longer exists" "doctor reports the dead entry"
-assert_contains "$out" "aether trust prune" "…with the fix"
-assert_contains "$out" "edited since being trusted" "…and the changed one separately"
-
-out=$(at "$H" trust prune)
-assert_contains "$out" "removed 1" "prune removes exactly the dead one"
-out=$(at "$H" trust list)
-case "$out" in *dead*) fail "the dead entry is gone" "$out" ;; *) pass "the dead entry is gone" ;; esac
-assert_contains "$out" "$P1" "the unchanged project survives"
-assert_contains "$out" "$P2" "…and so does the edited one"
-# Trust still functions after pruning.
-assert_eq "echo hi" "$( cd "$P1" && env HOME="$H" bash "$CLI" config get project.test )" \
-  "a surviving entry still grants trust"
-
-out=$(at "$H" trust prune)
-assert_contains "$out" "nothing to prune" "pruning twice is a no-op"
-
-# ── --fix must be inert when there is nothing to fix ─────────────────────────
-# It used to back up settings.json unconditionally, so every run left a new .bak.
-suite "--fix changes nothing when there is nothing to fix"
-H=$(fresh)
-snap() { ( cd "$H" && find . | sort | while IFS= read -r f; do
-  if [ -f "$f" ]; then printf '%s %s\n' "$( (md5 -q "$f" 2>/dev/null || md5sum "$f" | cut -d' ' -f1) )" "$f"
-  else printf 'dir %s\n' "$f"; fi; done ); }
-before=$(snap)
-out=$(dr "$H" --fix)
-assert_contains "$out" "nothing to fix" "it says there is nothing to do"
-assert_eq "$before" "$(snap)" "the home directory is byte-identical, .bak included"
-
-# ── `aether config doctor` still works, as the config half ──────────────────
-# It shipped one release ago and is documented, so it must keep working — but as a
-# call into the same implementation, not a second copy.
-suite "config doctor is the config half"
-H=$(fresh); PJ=$(mk); mkdir -p "$PJ/.aether"
-printf '[temper]\nauto_nudge_line: 400\n' > "$PJ/.aether/config"
-out=$( cd "$PJ" && env HOME="$H" bash "$CLI" config doctor 2>&1 )
-assert_contains "$out" "unknown key" "config doctor still reports a typo"
-case "$out" in
-  *"suite hook"*|*"manifest entries"*) fail "config doctor does not check the install" "$out" ;;
-  *) pass "config doctor does not check the install" ;;
-esac
-out=$( cd "$PJ" && env HOME="$H" bash "$CLI" doctor 2>&1 )
-assert_contains "$out" "unknown key"        "doctor includes the config checks"
-assert_contains "$out" "manifest entries"   "…and the install checks"
-n=$(printf '%s' "$out" | grep -c 'unknown key' || true)
-assert_eq "1" "$n" "the config check runs once, not once per half"
-
-# ── all three JSON backends agree ────────────────────────────────────────────
-suite "backend equivalence"
-H=$(fresh)
-mkdir -p "$H/.local/share/cairn"
-add_hook "$H" PostToolUse "$H/.local/share/cairn/post-cairn.sh"
-ref=""
-for b in python3 node jq; do
-  command -v "$b" >/dev/null 2>&1 || continue
-  got=$( cd "$NEUTRAL" && env HOME="$H" AETHER_JSON_BACKEND="$b" bash "$CLI" doctor --install 2>&1 \
-         | grep -cE '^  (✗|!)' || true )
-  if [ -z "$ref" ]; then ref="$got"; pass "$b: $got finding(s)"
-  else assert_eq "$ref" "$got" "$b reports the same count as python3"; fi
-done
 
 summary

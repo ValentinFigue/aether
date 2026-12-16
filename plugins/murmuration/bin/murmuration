@@ -682,8 +682,11 @@ EOF
       [ -f "$pidfile" ] && { self="$(cat "$pidfile")"; break; }
       sleep 0.1
     done
-    printf 'running|%s|%s|%s|%s|%s\n' "$branch" "$worktree" "$self" "$started" "$budget" > "$sdir/$slug"
+    # Mint the token before the running state: a reader that waits on
+    # state=running may then assume the token exists — the handoff tells the
+    # session to read it, so no item may be observable as running without one.
     _gen_write "$slug"
+    printf 'running|%s|%s|%s|%s|%s\n' "$branch" "$worktree" "$self" "$started" "$budget" > "$sdir/$slug"
     # The session runs as its own process group — set -m makes the
     # background job a group leader (pgid = pid), so the whole tree,
     # orphaned children included, dies with one signal, at the budget and

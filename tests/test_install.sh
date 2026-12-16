@@ -182,10 +182,17 @@ esac
 # looked like success.
 suite "failure reporting"
 H3=$(new_home)
-mv "$REPO/plugins/cairn/bin/cairn" "$REPO/plugins/cairn/bin/cairn.bak"
-env HOME="$H3" bash "$REPO/install.sh" --claude --global --no-bonsai >"$H3/out.log" 2>&1
+# The clone is shared read-only state for every parallel test file, so the
+# missing-asset case is built on a throwaway copy of it. The window while
+# cairn's CLI is absent spans a whole install, and a parallel file copying the
+# same source in that window fails with the same missing-asset error — which
+# is how `aether status` tests elsewhere flaked on "2 gates installed".
+T3=$(mktemp -d); FAKE_HOMES+=("$T3")
+cp -R "$REPO/bin" "$REPO/hooks" "$REPO/lib" "$REPO/plugins" "$REPO/templates" "$T3/"
+cp "$REPO/install.sh" "$T3/"
+mv "$T3/plugins/cairn/bin/cairn" "$T3/plugins/cairn/bin/cairn.bak"
+env HOME="$H3" bash "$T3/install.sh" --claude --global --no-bonsai >"$H3/out.log" 2>&1
 e=$?
-mv "$REPO/plugins/cairn/bin/cairn.bak" "$REPO/plugins/cairn/bin/cairn"
 assert_exit 1 "$e" "install exits non-zero when a plugin fails"
 assert_contains "$(cat "$H3/out.log")" "✗ cairn" "the failing plugin is named"
 

@@ -56,6 +56,17 @@ assert_contains() {
   esac
 }
 
+# aether_functions <repo> — define the CLI's full function surface in this
+# shell: the config reader, every lib module, and whatever still lives in
+# bin/aether above the runtime marker. For tests that call engine internals
+# (_op_copy, _json_mcp_sync) directly rather than through the CLI.
+aether_functions() {
+  local _repo="$1" _m
+  . "$_repo/hooks/aether-config.sh" 2>/dev/null
+  for _m in "$_repo"/lib/*.sh; do [ -f "$_m" ] && . "$_m"; done
+  eval "$(sed '/^# ── runtime/,$d' "$_repo/bin/aether")"
+}
+
 summary() {
   printf '\n'
   if [ "$TESTS_FAILED" -eq 0 ]; then

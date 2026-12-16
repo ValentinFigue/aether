@@ -243,6 +243,8 @@ assert_exit 0 "$e" "uninstall.sh wrapper exits 0"
   && fail "uninstall removes the gates directory" || pass "uninstall removes the gates directory"
 [ -e "$H3/.local/bin/aether" ] \
   && fail "uninstall removes the CLI" || pass "uninstall removes the CLI"
+[ -e "$H3/.aether/lib" ] \
+  && fail "uninstall removes the lib tree with the CLI" || pass "uninstall removes the lib tree with the CLI"
 [ -e "$H3/.aether/manifest" ] \
   && fail "uninstall removes the manifest" || pass "uninstall removes the manifest"
 
@@ -282,7 +284,7 @@ PROJ=$(mktemp -d)
 cd "$PROJ" || exit 1
 env HOME="$H4" bash "$REPO/install.sh" --claude --no-bonsai --claude-md >/dev/null 2>&1
 
-for p in .aether/hooks/enforce-suite.sh .aether/hooks/gates .bin/aether .aether/manifest; do
+for p in .aether/hooks/enforce-suite.sh .aether/hooks/gates .bin/aether .aether/lib .aether/manifest; do
   [ -e "$p" ] && pass "local install created $p" || fail "local install created $p"
 done
 
@@ -295,7 +297,7 @@ env HOME="$H4" bash "$REPO/uninstall.sh" --claude --claude-md >/dev/null 2>&1
 e=$?
 assert_exit 0 "$e" "local uninstall exits 0"
 
-for p in .aether/hooks/enforce-suite.sh .aether/hooks/gates .bin/aether .aether/manifest; do
+for p in .aether/hooks/enforce-suite.sh .aether/hooks/gates .bin/aether .aether/lib .aether/manifest; do
   [ -e "$p" ] && fail "local uninstall removed $p" || pass "local uninstall removed $p"
 done
 # .aether/hooks/ is NOT expected to vanish. `aether uninstall` removes the suite

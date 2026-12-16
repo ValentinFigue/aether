@@ -57,6 +57,9 @@ done
   || pass "no bonsai gate when bonsai is skipped"
 
 [ -x "$H/.local/bin/aether" ] && pass "aether CLI installed" || fail "aether CLI installed"
+[ -f "$H/.aether/lib/engine.sh" ] \
+  && pass "lib modules installed beside the config reader" \
+  || fail "lib modules installed beside the config reader"
 
 # ── hook wiring ──────────────────────────────────────────────────────────────
 suite "hook wiring"
@@ -410,7 +413,7 @@ HM=$(new_home)
 mcp_sync() {
   HOME="$HM" AETHER_REPO="$REPO" bash -c '
     . "'"$REPO"'/hooks/aether-config.sh" 2>/dev/null
-    eval "$(sed "/^COMMAND=/,\$d" "'"$REPO"'/bin/aether")"
+    for _m in "'"$REPO"'/lib/"*.sh; do . "$_m"; done
     _json_mcp_sync bonsai "'"$REPO"'/plugins/bonsai" "$1"' _ "$1" 2>&1
 }
 mcp_sync add
@@ -443,12 +446,15 @@ done
 
 # And the guard against writing one that cannot launch: with no clone to resolve
 # against, an entry with an empty command is worse than no entry, because Claude
-# Code would try to run it.
+# Code would try to run it. The lib copy is sourced from outside the clone, with
+# no manifest and no AETHER_REPO, so _repo_root genuinely cannot resolve.
 HM2=$(new_home)
+NOCLONE=$(mktemp -d)
+cp -R "$REPO/lib" "$NOCLONE/lib"
 out=$(HOME="$HM2" bash -c '
-  . "'"$REPO"'/hooks/aether-config.sh" 2>/dev/null
-  eval "$(sed "/^COMMAND=/,\$d" "'"$REPO"'/bin/aether")"
+  for _m in "'"$NOCLONE"'/lib/"*.sh; do . "$_m"; done
   _json_mcp_sync bonsai "'"$REPO"'/plugins/bonsai" add || true' 2>&1)
+rm -rf "$NOCLONE"
 assert_contains "$out" "not registered" "an unresolvable server is refused, not half-written"
 if [ -f "$HM2/.claude.json" ]; then
   bad=$(python3 - "$HM2/.claude.json" <<'PYEOF'
@@ -542,7 +548,7 @@ printf 'echo old\n' > "$HX/bin/target"
 before=$(ls -i "$HX/bin/target" | awk '{print $1}')
 AETHER_REPO="$REPO" bash -c '
   . "'"$REPO"'/hooks/aether-config.sh" 2>/dev/null
-  eval "$(sed "/^COMMAND=/,\$d" "'"$REPO"'/bin/aether")"
+  for _m in "'"$REPO"'/lib/"*.sh; do . "$_m"; done
   _op_copy "'"$REPO"'/bin/aether" "'"$HX"'/bin/target"' >/dev/null 2>&1
 after=$(ls -i "$HX/bin/target" | awk '{print $1}')
 [ "$before" != "$after" ] \
@@ -558,7 +564,8 @@ SELF=$(mktemp -d)
 cat > "$SELF/grow.sh" <<'GROWEOF'
 #!/usr/bin/env bash
 . "$AE_LIB" 2>/dev/null
-eval "$(sed '/^COMMAND=/,$d' "$AE_CLI")"
+for _m in "$(dirname "$AE_CLI")/../lib"/*.sh; do . "$_m" 2>/dev/null; done
+eval "$(sed '/^# ── runtime/,$d' "$AE_CLI")"
 _op_copy "$AE_BIG" "$0"
 case ok in ok) printf 'survived
 ' ;; esac
@@ -928,5 +935,49 @@ if [ "${#RESULTS[@]}" -ge 2 ]; then
     *) pass "all backends drop the underscore permission" ;;
   esac
 fi
+
+# ── the lib tree is a suite asset ──────────────────────────────────────────────
+# The CLI sources lib/ at startup: install ships it beside the config reader,
+# the suite uninstall removes it with the CLI, and nothing short of the suite
+# uninstall may take it — a named-plugin uninstall leaves the suite standing.
+suite "lib tree lifecycle"
+HL=$(new_home)
+env HOME="$HL" bash "$REPO/install.sh" --claude --global --no-bonsai >/dev/null 2>&1
+[ -f "$HL/.aether/lib/engine.sh" ] \
+  && pass "global install ships the lib tree" \
+  || fail "global install ships the lib tree"
+
+# A pre-refactor install is exactly this state: everything except lib/. The
+# installer run over it must restore the tree — the update path.
+rm -rf "$HL/.aether/lib"
+env HOME="$HL" bash "$REPO/install.sh" --claude --global --no-bonsai >/dev/null 2>&1
+[ -f "$HL/.aether/lib/engine.sh" ] \
+  && pass "install over a pre-lib layout restores the tree" \
+  || fail "install over a pre-lib layout restores the tree"
+
+# Version skew: an installed CLI whose lib tree is gone must say so once,
+# clearly — never a stream of source errors.
+rm -rf "$HL/.aether/lib"
+out=$(cd "$HL" && env HOME="$HL" bash "$HL/.local/bin/aether" status 2>&1); e=$?
+assert_exit 1 "$e" "installed CLI without its lib tree exits 1"
+assert_contains "$out" "lib/ not found" "…with one clear line, not source errors"
+
+# A named-plugin uninstall leaves the suite — and its lib tree — standing.
+env HOME="$HL" bash "$REPO/install.sh" --claude --global --no-bonsai >/dev/null 2>&1
+env HOME="$HL" bash "$HL/.local/bin/aether" uninstall murmuration global >/dev/null 2>&1
+out=$(cd "$HL" && env HOME="$HL" bash "$HL/.local/bin/aether" version 2>&1); e=$?
+assert_exit 0 "$e" "named-plugin uninstall leaves the installed CLI working"
+[ -f "$HL/.aether/lib/engine.sh" ] \
+  && pass "named-plugin uninstall leaves the lib tree in place" \
+  || fail "named-plugin uninstall leaves the lib tree in place"
+
+# And the suite uninstall takes it with the CLI.
+env HOME="$HL" bash "$REPO/uninstall.sh" --claude --global >/dev/null 2>&1
+[ -e "$HL/.aether/lib" ] \
+  && fail "suite uninstall removes the lib tree" \
+  || pass "suite uninstall removes the lib tree"
+[ -e "$HL/.local/bin/aether" ] \
+  && fail "suite uninstall removes the CLI" \
+  || pass "suite uninstall removes the CLI"
 
 summary

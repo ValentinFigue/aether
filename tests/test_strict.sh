@@ -157,7 +157,7 @@ esac
 # keeps it from happening is that the engine never writes a partial file: _op_copy writes
 # to a temp and renames, which is atomic. Assert that property, since it is the mitigation.
 suite "the engine cannot leave a half-written hook"
-src=$(sed -n '/^_op_copy()/,/^}/p' "$REPO/bin/aether")
+src=$(sed -n '/^_op_copy()/,/^}/p' "$REPO/lib/engine.sh")
 case "$src" in
   *'mv -f "$tmp" "$dst"'*) pass "_op_copy renames into place rather than writing in place" ;;
   *) fail "_op_copy renames into place rather than writing in place" "no atomic rename found" ;;

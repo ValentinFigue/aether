@@ -168,7 +168,7 @@ assert_contains "$out" "no critique on record" "…and the nudge reaches the use
 # It was a literal in _json_register_suite_hook, so widening a plugin's matcher in its
 # manifest did nothing — suite_owned hooks are replaced by the suite hook.
 suite "the suite matcher comes from the manifests"
-m=$( AETHER_REPO="$REPO" bash -c ". '$LIB'; eval \"\$(sed '/^COMMAND=/,\$d' '$CLI')\"; _suite_matcher" )
+m=$( AETHER_REPO="$REPO" bash -c ". '$LIB'; for _m in '$REPO/lib/'*.sh; do . \"\$_m\"; done; _suite_matcher" )
 assert_eq "Bash|Write|Edit|MultiEdit|ExitPlanMode" "$m" "the union of every suite_owned matcher"
 HM=$(mk)
 env HOME="$HM" bash "$REPO/install.sh" --claude --global --no-bonsai >/dev/null 2>&1

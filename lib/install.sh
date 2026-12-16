@@ -273,6 +273,15 @@ PYEOF
     printf '  ✓ Removed %s\n' "$cli_file"
   fi
 
+  # The lib modules travel with the CLI: an installed copy without them is a
+  # version skew that cannot run. A suite asset, like the gates and the config
+  # reader — a named-plugin uninstall leaves it alone because the suite stays.
+  local lib_dir; lib_dir="$(_root "$scope")/lib"
+  if [ -d "$lib_dir" ]; then
+    rm -rf "$lib_dir"
+    printf '  ✓ Removed %s\n' "$lib_dir"
+  fi
+
   # Remove enforce-suite.sh and the gates it sources
   if [ -d "$gates_dir" ]; then
     rm -rf "$gates_dir"
@@ -788,6 +797,13 @@ cmd_install() {
 
   _op_copy "$repo/bin/aether" "$(_cli_dir "$scope")/aether"
   _ok 'aether CLI installed'
+
+  # The modules the CLI sources at startup, beside the config reader for the
+  # same reason: an installed copy cannot reach into the clone. Silent on
+  # success so the install transcript is unchanged; a CLI without its lib tree
+  # is version skew that cannot run.
+  _op_copy_tree "$repo/lib" "$(_root "$scope")/lib" \
+    || { printf '  ✗ could not install the lib modules\n'; return 1; }
 
   # A first config with every key present but commented out at its default, so
   # "what can I put here?" is answered by the file itself. Never overwrites one.

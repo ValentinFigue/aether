@@ -397,7 +397,7 @@ HR=$(mk); PR_=$(mk); mkdir -p "$HR/.aether" "$PR_/.aether"
 printf '[temper]\nseverity: before\n' > "$PR_/.aether/config"
 got=$( cd "$PR_" && env HOME="$HR" bash -c '
   . "'"$LIB"'"
-  eval "$(sed "/^COMMAND=/,\$d" "'"$CLI"'")" 2>/dev/null
+  for _m in "'"$REPO"'/lib/"*.sh; do . "$_m"; done
   aether_cfg_resolve temper severity          # preloads
   _cfg_set .aether/config temper severity after
   aether_cfg_resolve temper severity

@@ -161,3 +161,131 @@ assert_severity() {
     fail "$label" "expected rc=$want, got rc=$got"
   fi
 }
+
+# ── Shared fixtures ───────────────────────────────────────────────────────────
+# Every test file defines REPO before sourcing this, so REPO-derived values are
+# safe to compute here.
+
+# Throwaway HOME. Tests never `export HOME`: it would silently redirect the
+# rest of the suite at the real home directory. Each fake HOME is registered
+# here and removed by the trap on exit. The ${arr+...} form keeps cleanup valid
+# under `set -u` with an empty array on bash 3.2.
+FAKE_HOMES=()
+new_home() {
+  local h; h=$(mktemp -d)
+  FAKE_HOMES+=("$h")
+  printf '%s' "$h"
+}
+cleanup() { for h in ${FAKE_HOMES[@]+"${FAKE_HOMES[@]}"}; do rm -rf "$h"; done; }
+trap cleanup EXIT
+
+# jq-free JSON probe.
+jsonq() { python3 -c "$2" "$1" 2>/dev/null; }
+
+# Read the version from the source rather than restated, so a release does not
+# fail the tests.
+VER=$(sed -n 's/^VERSION="\(.*\)"/\1/p' "$REPO/bin/aether")
+
+# ── murmuration test fixtures ─────────────────────────────────────────────────
+# A git repo with queue plan files and a bare origin, plus a fake headless
+# session — the real one costs money and minutes. Pure definitions, inert in
+# every file that never calls them. The CLI runs with a minimal PATH — no
+# aether on it — which is its documented degradation path, so the tests pin
+# the fallback defaults as well as the behaviour.
+MURM="$REPO/plugins/murmuration/bin/murmuration"
+# git, awk, sed, sort, pkill, date — and deliberately no aether and no gh.
+MINPATH="/usr/bin:/bin"
+
+FIXTURE="" FAKE=""
+
+make_fixture() { # a repo with an initial commit and a bare origin → FIXTURE
+  local d
+  d="$(mktemp -d)" || exit 1
+  git -C "$d" init -q
+  git -C "$d" config user.name "Swarm Test"
+  git -C "$d" config user.email "swarm@test.local"
+  # The machine's real gitconfig signs commits with a keyring a test cannot
+  # reach — the fixture opts out locally, exactly the trap the launcher's
+  # signing probe handles.
+  git -C "$d" config commit.gpgsign false
+  echo base > "$d/base.txt"
+  git -C "$d" add base.txt
+  git -C "$d" commit -qm "chore: base"
+  git -C "$d" init -q --bare "$d-origin.git"
+  git -C "$d" remote add origin "$d-origin.git"
+  FIXTURE="$d"
+}
+
+make_fake_session() { # a stand-in for the headless binary → FAKE
+  local d
+  d="$(mktemp -d)" || exit 1
+  cat > "$d/fake-session" <<'EOS'
+#!/bin/bash
+wd="" od=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --workdir) wd="$2"; shift 2 ;;
+    --output-dir) od="${2%/}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+cd "$wd" || exit 9
+echo "fake-session stdout line"
+if [ -n "${FAKE_CHILD:-}" ]; then ( sleep 60 ) & printf '%s\n' "$!" > "$od/child-pid"; fi
+[ -n "${FAKE_SLEEP:-}" ] && {
+  sleep "$FAKE_SLEEP" &
+  _sl=$!
+  trap 'kill "$_sl" 2>/dev/null; exit 143' TERM
+  wait "$_sl"
+}
+if [ -n "${FAKE_COMMIT}" ]; then
+  echo fix > fix.txt
+  git add fix.txt
+  git commit -qm "fix: the item"
+fi
+printf 'The fix.\n' > PR_BODY.md
+if [ -n "${FAKE_ADDALL:-}" ]; then
+  git add .
+  git commit -qm "add all"
+  git ls-files > "$od/ls-files"
+fi
+printf '{"outcome": "%s", "cost_usd": 0.42}\n' "${FAKE_OUTCOME:-finished}" > "$od/export.json"
+exit "${FAKE_RC:-0}"
+EOS
+  chmod +x "$d/fake-session"
+  FAKE="$d/fake-session"
+}
+
+# murm <workdir> <args...> — run the CLI under test with a throwaway HOME;
+# sets OUT, returns its exit code.
+murm() {
+  local wd="$1"; shift
+  OUT="$(cd "$wd" && env HOME="$(mktemp -d)" PATH="$MINPATH" "$MURM" "$@" 2>&1)"
+  return $?
+}
+
+queue_file() { # <repo> <slug> <verify> [cluster] [depends]
+  mkdir -p "$1/.aether/swarm/queue"
+  printf '# %s\nRead docs/swarm/SWARM.md first.\n\nverify: %s\n' "$2" "$3" > "$1/.aether/swarm/queue/$2.md"
+  [ -n "${4:-}" ] && printf 'cluster: %s\n' "$4" >> "$1/.aether/swarm/queue/$2.md"
+  [ -n "${5:-}" ] && printf 'depends: %s\n' "$5" >> "$1/.aether/swarm/queue/$2.md"
+}
+
+state_file() { # <repo> <slug> <line1> [note lines...]
+  local rp="$1" slug="$2" line="$3"
+  mkdir -p "$rp/.aether/swarm/state"
+  printf '%s\n' "$line" > "$rp/.aether/swarm/state/$slug"
+  shift 3
+  [ $# -gt 0 ] && printf '%s\n' "$@" >> "$rp/.aether/swarm/state/$slug"
+}
+
+wait_state() { # <repo> <slug> <prefix> — poll until the state line starts with it
+  local i
+  for i in $(seq 1 100); do
+    case "$(head -1 "$1/.aether/swarm/state/$2" 2>/dev/null)" in
+      "$3"*) return 0 ;;
+    esac
+    sleep 0.1
+  done
+  return 1
+}

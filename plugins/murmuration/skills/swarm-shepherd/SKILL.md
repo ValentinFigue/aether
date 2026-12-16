@@ -73,15 +73,26 @@ verify: <the command whose N consecutive green runs mean done>
 budget_minutes: <n>
 price: <n>
 cluster: <the ledger cluster the item came from>
+depends: <slugs this item builds on — it is not ready until they are done>
 mirror: <Linear issue URL, filled once approved>
 
 <plan body: goal, context, acceptance, out of scope, source links>
 ```
 
 The file must be self-sufficient — a coding agent with no chat context can
-run it. The slug order is the launch order (alphabetical); name items so the
-order is the priority. Present the drafts in chat; only after approval land
-them (one PR per batch) and create the mirror issues. The mirror issue is
+run it. The slug order is the launch order (alphabetical) among items whose
+dependencies are done; name items so the order is the priority, and put the
+graph the alphabet cannot carry — "this builds on that" — in `depends:`,
+never in the plan body's prose. A wrong wave is cheaper to fix at intake
+than to watch race itself in the launcher.
+
+The queue directory is committed and the launcher's state and runs
+directories are gitignored — and the ignore rules must name exactly those
+two state directories, never the whole config tree: a blanket ignore
+silently uncommits the queue, and the queue is what every session reads in
+its worktree. Verify with `git check-ignore` and `git ls-files` before the
+batch lands. Present the drafts in chat; only after approval land them
+(one PR per batch) and create the mirror issues. The mirror issue is
 minimal: title `[swarm] <item>`, failure signature, acceptance criterion,
 source links, link to the queue file — no state lives in it.
 
@@ -94,7 +105,10 @@ running.
 Produce the local instruction, phrased generically: "start the next N items
 with your local swarm launcher". Never name the launcher's implementation or
 commands in anything you write outside this session — the deployed artifacts
-stay self-contained.
+stay self-contained. Relaunching a quarantined item goes through the
+launcher's own retry path, never through hand-editing its state: the launcher
+archives the parking note, refuses when the branch holds unreviewed commits,
+and cleans up before relaunching.
 
 ## status — the mirror loop
 

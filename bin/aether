@@ -2787,7 +2787,17 @@ cmd_config() {
       parsed=$(_split_key "$raw"); section="${parsed%% *}"; key="${parsed#* }"
       scope=$(_cfg_scope_from_args "$@")
       plugin=$(_schema_plugin_for "$section" "$key")
-      [ -n "$plugin" ] || printf 'Warning: no plugin declares %s.%s — it will be ignored.\n' "$section" "$key"
+      # A key no plugin declares is usually a misspelled section ([flock]
+      # for [murmuration], on the machine that reported it): the warning
+      # said "it will be ignored" while the ✓ said the opposite, and the
+      # key was indeed never read. Refuse instead; --force is the explicit
+      # way through for genuinely custom keys.
+      local force=0 _a
+      for _a in "$@"; do [ "$_a" = --force ] && force=1; done
+      if [ -z "$plugin" ] && [ "$force" -eq 0 ]; then
+        printf 'refusing: no plugin declares %s.%s — nothing will read it. Run `aether config show` for the declared sections, or pass --force to write it anyway.\n' "$section" "$key"
+        return 1
+      fi
       _cfg_set "$(_cfg_file "$scope")" "$section" "$key" "$value" \
                "$([ -n "$plugin" ] && _mf "$plugin" "config.$key.doc")"
       printf '  ✓ %s.%s = %s  (%s)\n' "$section" "$key" "$value" "$(_cfg_file "$scope")"
@@ -2809,7 +2819,7 @@ cmd_config() {
       printf '  show [section] [--values|--raw]   Resolved values, and where each came from\n'
       printf '  explain <section>.<key>          One key in full\n'
       printf '  doctor                           Unknown keys, dead paths, trust state\n'
-      printf '  get|set|unset <section>.<key>    Read or change one\n'
+      printf '  get|set|unset <section>.<key>    Read or change one — set refuses a key no plugin declares unless --force\n'
       printf '  path|edit [global]               The file itself\n'
       return 0 ;;
     *) printf 'Unknown: aether config %s\n\nTry: show, explain, doctor, path, edit, get, set, unset\n' "$sub"; return 1 ;;

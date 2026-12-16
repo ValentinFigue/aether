@@ -24,6 +24,81 @@ number. Their individual histories are preserved under
   warning. `swarm-shepherd` is the Work-side supervisor skill: intake (swarmability check, drafts behind a chat
   approval gate), launch, the Linear status mirror, the daily digest, close-out. No hooks, nothing server-side, and
   `queue: linear` is reserved in the config schema so the multi-user flip stays a config change.
+- **murmuration: `murmuration retry <slug>`** — relaunching a quarantined item used to be a four-step
+  ritual (archive the note, drop the state, remove the worktree, delete the branch), each step its
+  own refusal, none naming the next. Retry does all four: it archives the parking note under
+  `.aether/swarm/state/parking/`, refuses first when the branch holds commits (work a human has not
+  reviewed is not an item to rerun) or the worktree is still standing, deletes the branch and hands
+  the item back to the same launch path `next` uses. The launch path itself is now one function
+  shared by both commands.
+- **murmuration: `depends:` — dependency-aware launch order.** "Ready order is alphabetical" was
+  assumed, but renaming plan files to `1_terrain.md` degrades slugs and branches, and the only
+  escape was `--slug` by a human who knows the graph. A `depends: <slug>[, <slug>]` header now
+  gates readiness everywhere: an item is ready only when every dep has a done state, a
+  quarantined dep blocks (a human, not a delay), a dep with no queue file is a plan-file typo the
+  launcher dies on, and `--slug`/`retry` do not waive the graph. `murmuration status` lists
+  blocked items with the dependencies they wait on, and `next` says so when the whole queue is
+  blocked instead of "nothing to launch".
+- **murmuration: the gitignore rules are now part of the documented contract.** Nothing in aether
+  writes the project's `.gitignore`, so a blanket `.aether/*` that appeared there between two
+  commands silently uncommited the queue — the committed, write-once plan files every session
+  reads in its worktree. The README and the shepherd's intake now say exactly what to ignore
+  (`.aether/swarm/state/` and `.aether/swarm/runs/`, nothing else) and to verify with
+  `git check-ignore` before the batch lands. The README also tells the launcher's one operational
+  rule: launch from a durable terminal — an agent tool call kills its process tree at the end of
+  the call, supervisor included, and the item ends up genuinely STALE.
+- **murmuration: the budget is enforced by the wrapper, not trusted to the session CLI** —
+  `--time-limit` was passed and nothing verified it: an adapter that ignored it removed the time
+  limit silently, leaving only `--max-price` to bound anything. A background watchdog in the
+  launcher now terminates a session that outlives its budget — TERM at the limit, KILL after a
+  grace period, best-effort down the process tree (`ps -eo pid=,ppid=`, the walk BSD and GNU
+  agree on) — and the parking note says the watchdog stopped it. The watchdog babysits in its
+  own background job so a fast session never waits on a poll interval, and it writes its note
+  before signalling: the launcher's `wait` returns the instant the session dies.
+- **murmuration: `session_command` is a config key** — customizing the session binary used to mean
+  retyping `--session-command` at every launch (the machine that reported it wrote a `flock-launch`
+  wrapper as a workaround). The key lives under `[murmuration]`, degrades to `vibe` without the
+  aether CLI, and the flag still overrides it for one launch. The plugin's config is now eight
+  keys.
+- **murmuration: the session command contract is documented** — writing the SwarmClip adapter
+  meant reading the launcher's source: the argv, the exit codes (0 finished, 3 at the limit,
+  anything else quarantined), that `export.json` is read only after rc 0, that verify is re-run
+  from the worktree, that stdout lands in `log.txt`. A README section now states the whole
+  contract, including the two clauses the watchdog added: honor `--time-limit`, and forward TERM
+  to your children. Adapters are officially supported — that mechanism is what saved the
+  reporting launch.
+- **murmuration: a generation token retires a replaced session** — observed in production: a
+  quarantined session that survived its worktree purge resumed the item in parallel with its
+  replacement, overwriting the replacement's files — two writers on one item, the write-once
+  contract broken in silence, invisible unless the replacement happens to report it. Every
+  launch now mints `.aether/swarm/state/<slug>.gen`; the handoff tells the session to re-read it
+  before every commit and stand down when it no longer matches. `retry` re-mints before it
+  cleans up (the old session retires during the launch prep, not after), and `done` removes the
+  token — a lingering session re-reading an absent token retires too.
+- **murmuration: the quarantine kills the session's whole process group** — removing the
+  worktree from under a session never killed it: children that outlived their exited leader
+  kept the worktree path, and the observed collision had them write into the replacement retry
+  launched. The session now runs as its own process group (`set -m` makes it a group leader,
+  pgid = pid — with the job-control notifications discarded and the exit code carried through
+  the runs dir, because `disown` silences them but corrupts `wait`'s rc), and quarantine
+  terminates that group — TERM, a short poll for the group to empty, then KILL — guarded by a
+  process-membership check against pgid reuse. The budget watchdog signals the group too,
+  which reaches orphaned children the old parent-walk could not. The done path still kills
+  nothing: a dev server left running by a finished session is a documented, accepted leak.
+- **murmuration: the handoff files never land on the branch** — the handoff told the session to
+  write `PR_BODY.md` and never said not to commit it, and on the reporting project two items did:
+  their branches collided add/add at merge (the supervisor had to remove the file from both). The
+  launcher now hands the session a git exclude scoped to its own environment
+  (`core.excludesFile` via git's `GIT_CONFIG_*` layer, 2.31+ — the per-worktree exclude git does
+  not read, the shared one would leak into the supervisor's checkout, and a worktree `.gitignore`
+  would itself land on the branch), covering `PLAN.md` too, and the handoff says it outright: the
+  PR body lives on GitHub.
+- **murmuration: a checkout wreck is no longer mistaken for a live worktree** — an interrupted
+  `git worktree add` left a directory nothing registered, and the launcher's "worktree already
+  exists" hid the difference between the two remedies (`prune` for a live one, `rm -rf` for a
+  wreck). The refusal now checks `git worktree list` and names which one it is, with its remedy.
+  Local problems are also named before the session CLI is blamed: the check runs before the
+  CLI feature probe.
 - **`/address-pr` (temper)** — resolve every reviewer comment on an open PR. Gathers the
   threads with their resolution state (GraphQL, so resolved and outdated ones are skipped
   and named, not re-addressed), presents a resolution plan — one conventional commit per
@@ -45,6 +120,39 @@ number. Their individual histories are preserved under
 - Both ship as portable skills (thirteenth and fourteenth), with AGENTS.md block
   sections: `When to run /address-pr` under temper, and the CI-watch contract under
   cairn.
+
+### Fixed
+
+- **`aether config set` refuses a key no plugin declares** — the warning said "it will be
+  ignored" while the `✓` and the file said the opposite, and the key was indeed never read
+  (the reporting machine wrote `[flock]` for `[murmuration]` and only found out later). The
+  refusal names the key, points at `aether config show` for the declared sections, and offers
+  `--force` as the explicit way through for genuinely custom keys. `config doctor` still
+  reports hand-written unknown keys.
+- **murmuration: every running item read STALE in `status`** — the state file recorded `$$`,
+  which in a bash subshell is still the parent's PID, and the parent exits right after
+  printing `launched`: the supervisor looked dead while its session worked, and a real
+  STALE (killed wrapper, orphaned session) was indistinguishable from the false one. The
+  parent now hands the fork's `$!` to the wrapper subshell through
+  `runs/<slug>/wrapper-pid`, and the subshell records that PID — the liveness a status
+  report wants. `$BASHPID` was the obvious fix and is not used: macOS CI runs bash 3.2,
+  where it does not exist. State files written before the upgrade keep the stale parent
+  PID and age out as their items finish.
+- **murmuration: a session CLI without the launcher's flags was launched anyway** — the
+  launcher passes `--prompt-file`, `--time-limit`, `--output-dir` and `--max-price`, and a
+  CLI that does not know them dies in status 2 with an argparse error nothing connects to
+  the launcher: on the machine that reported it, every item was quarantined instantly with
+  zero budget spent. The launcher now feature-detects the default `vibe` before creating
+  anything — `command -v` first, then `vibe --help` for the three flags — and refuses
+  naming the missing flags and the way out (`--session-command=<adapter>`). A custom
+  session command is never probed: it implements the documented contract, and a `--help`
+  probe there would give false negatives. `next --dry-run` warns instead of refusing.
+- **murmuration: the parking note said why an item died, not what it said** —
+  `session exited with status 2` was the whole note, and the evidence (the argparse error,
+  on the machine that reported it) lived in `runs/<slug>/log.txt`, a file the supervisor
+  had to know about. The note now carries the last 10 lines of the log, announced as
+  `last lines of …/log.txt` — the quarantined item is self-explanatory, which is the
+  stated purpose of the mechanism.
 
 ## [1.8.0] — 2026-07-31
 

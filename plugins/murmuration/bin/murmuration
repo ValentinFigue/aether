@@ -10,12 +10,13 @@
 # Usage:
 #   murmuration status            render every queue item and session
 #   murmuration next [--dry-run] [--slug=<slug>] [--session-command=<cmd>]
+#   murmuration retry <slug> [--session-command=<cmd>]
 #   murmuration prune [--dry-run]
 #
-# `status` and `prune` are local-only. `next` touches the network twice, both
-# after the session ends cleanly: the push and the PR. The session itself can
-# never push — its agent profile denies `git push` and `gh pr` at the tool
-# layer, and the launcher never runs it with approval bypassed.
+# `status` and `prune` are local-only. `next` and `retry` touch the network
+# twice, both after the session ends cleanly: the push and the PR. The session
+# itself can never push — its agent profile denies `git push` and `gh pr` at
+# the tool layer, and the launcher never runs it with approval bypassed.
 set -u
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -52,13 +53,37 @@ _rdir() { printf '%s/.aether/swarm/runs' "$(_root)"; }
 
 # ── Queue plan files ─────────────────────────────────────────────────────────
 # One write-once .md per item: a header block (verify:, budget_minutes:,
-# price:, cluster:, mirror:) then the plan body. Written by the supervisor;
-# the plugin only ever reads them.
+# price:, cluster:, mirror:, depends:) then the plan body. Written by the
+# supervisor; the plugin only ever reads them.
 
 _qheader() { # _qheader <slug> <key> — print the header value or nothing
   local f="$(_qdir)/$1.md" key="$2"
   [ -f "$f" ] || return 0
   awk -v k="$key" '$0 ~ "^"k":" { sub("^"k": *", ""); print; exit }' "$f"
+}
+
+_dep_list() { # _dep_list <slug> — the depends: header, one slug per word
+  _qheader "$1" depends | tr ',' ' '
+}
+
+# A dependency is a launch gate, not a hint: an item whose deps are not done
+# would race the very thing it builds on. A dep with a done state is met; a
+# dep that is quarantined blocks (that is a human, not a delay); a dep with
+# no queue file at all is reported with its reason, and _launch dies on it.
+_deps_missing() { # _deps_missing <slug> — deps without a done state, or nothing
+  local d f first missing=""
+  for d in $(_dep_list "$1"); do
+    f="$(_sdir)/$d"
+    if [ ! -f "$(_qdir)/$d.md" ]; then
+      missing="$missing $d(no queue file)"
+    elif [ -f "$f" ]; then
+      first="$(head -1 "$f")"
+      [ "${first%%|*}" = done ] || missing="$missing $d"
+    else
+      missing="$missing $d"
+    fi
+  done
+  printf '%s' "$missing"
 }
 
 # ── Session state ────────────────────────────────────────────────────────────
@@ -85,6 +110,18 @@ _state_write() { # _state_write <slug> <state|branch|worktree|pid|started_epoch|
   cat >> "$f"
 }
 
+# ── Generation token ─────────────────────────────────────────────────────────
+# A quarantined session that survives its teardown must not keep writing
+# once retry has replaced it — two writers on one item is the write-once
+# contract broken in silence, and the only witness is the session being
+# written over. Each launch mints a token; the handoff tells the session to
+# re-read it and stand down when it no longer matches what it first read.
+# Best effort by nature — it depends on the agent obeying the handoff — and
+# the quarantine's process-group kill covers the processes it misses.
+_gen_write() { # _gen_write <slug>
+  printf '%s\n' "$(date +%s).$$.$RANDOM" > "$(_sdir)/$1.gen"
+}
+
 _slugs_in_state() { # prints one slug per line, newest session first
   local d="$(_sdir)"
   [ -d "$d" ] || return 0
@@ -94,13 +131,26 @@ _slugs_in_state() { # prints one slug per line, newest session first
   done | sort -rn | cut -f2
 }
 
-_ready_slugs() { # queue files with no state file, in queue (alphabetical) order
+_ready_slugs() { # queue files with no state file and all deps done, alphabetical
   local q="$(_qdir)" s f
   [ -d "$q" ] || return 0
   for f in "$q"/*.md; do
     [ -f "$f" ] || continue
     s="$(basename "$f" .md)"
-    [ -f "$(_sdir)/$s" ] || printf '%s\n' "$s"
+    [ -f "$(_sdir)/$s" ] && continue
+    [ -z "$(_deps_missing "$s")" ] || continue
+    printf '%s\n' "$s"
+  done | sort
+}
+
+_blocked_slugs() { # queue files with no session whose deps are not all done
+  local q="$(_qdir)" s f
+  [ -d "$q" ] || return 0
+  for f in "$q"/*.md; do
+    [ -f "$f" ] || continue
+    s="$(basename "$f" .md)"
+    [ -f "$(_sdir)/$s" ] && continue
+    [ -n "$(_deps_missing "$s")" ] && printf '%s\n' "$s"
   done | sort
 }
 
@@ -160,8 +210,15 @@ _cmd_status() {
     printf '  %-11s %-28s (queue file, no session)\n' ready "$slug"
   done < <(_ready_slugs)
 
-  printf '— %d running, %d quarantined, %d done, %d ready (max %d parallel)\n' \
-    "$running" "$quarantined" "$done_n" "$ready_n" "$(_cfg max_parallel 2)"
+  local blocked_n=0
+  while IFS= read -r slug; do
+    [ -n "$slug" ] || continue
+    blocked_n=$((blocked_n + 1))
+    printf '  %-11s %-28s (waiting on%s)\n' blocked "$slug" "$(_deps_missing "$slug")"
+  done < <(_blocked_slugs)
+
+  printf '— %d running, %d quarantined, %d done, %d blocked, %d ready (max %d parallel)\n' \
+    "$running" "$quarantined" "$done_n" "$blocked_n" "$ready_n" "$(_cfg max_parallel 2)"
 
   # Three quarantined in a row from one cluster means intake missed a
   # coupling — widening into it multiplies the waste, so say it out loud.
@@ -261,19 +318,52 @@ _install_profile() {
   printf 'installed %s\n' "$agdir/swarm-worker.toml"
 }
 
+# The budget is the wrapper's guarantee, not the session CLI's promise:
+# --time-limit is passed, but an adapter that ignores it removed the limit
+# silently — on the machine that reported it, only --max-price still bounded
+# anything. The session runs as its own process group (set -m at the launch
+# makes it a group leader), so TERM at the budget and KILL after the grace
+# period reach the whole tree, orphaned children included — which a
+# parent-walk cannot do once the leader is reaped.
+
 # The exit contract — owned by the wrapper, not the session. Runs in the
 # launcher's subshell after the session exits:
 #   clean exit + verify green → assert the branch, push, open the PR, done
 #   anything else              → parking note, quarantined, teardown
 _quarantine() { # <slug> <branch> <worktree> <started> <budget> <rundir> <why>
   local slug="$1" branch="$2" wt="$3" started="$4" budget="$5" rund="$6" why="$7"
-  local sdir cost where kept=""
+  local sdir cost where log_tail="" kept=""
   sdir="$(_sdir)"
 
   # The parking note's evidence is collected before the teardown clears the
-  # launcher's own copies of it.
+  # launcher's own copies of it. The log tail rides along because the note
+  # is the supervisor's only mandated read: a quarantined item that says
+  # "status 2" with no evidence sends the supervisor hunting for
+  # runs/<slug>/log.txt by hand.
   cost="$(sed -n 's/.*"cost_usd": *\([0-9.]*\).*/cost: $\1/p' "$rund/export.json" 2>/dev/null | sed -n '1p')"
   where="$(sed -n '/^## Where this stands/,$p' "$wt/PR_BODY.md" 2>/dev/null | head -8)"
+
+  [ -s "$rund/log.txt" ] && log_tail="$(tail -n 10 "$rund/log.txt")"
+
+  # Kill the session's process group before tearing the worktree down:
+  # children that outlive their exited leader hold the worktree path, and
+  # a retry would hand them the replacement's files to write into — the
+  # observed collision. TERM first (the contract asks adapters to forward
+  # it), a short poll for the group to empty, then KILL for what TERM did
+  # not take. The membership guard limits the pgid-reuse hazard: between
+  # the leader's death and here the window is seconds, and the signal is
+  # refused when nothing carries the number anymore.
+  local pgid
+  pgid="$(cat "$rund/session-pgid" 2>/dev/null || true)"
+  if [ -n "$pgid" ] && ps -eo pgid= 2>/dev/null | grep -qw "$pgid"; then
+    kill -s TERM -- "-$pgid" 2>/dev/null
+    local _gi=0
+    while ps -eo pgid= 2>/dev/null | grep -qw "$pgid" && [ "$_gi" -lt 20 ]; do
+      sleep 0.1
+      _gi=$((_gi + 1))
+    done
+    kill -s KILL -- "-$pgid" 2>/dev/null
+  fi
 
   # Fail closed on unsaved work: `git worktree remove` refuses a dirty
   # worktree, and the session's commits live on the branch in shared .git
@@ -290,17 +380,24 @@ _quarantine() { # <slug> <branch> <worktree> <started> <budget> <rundir> <why>
   # observe `quarantined` while the worktree still stood.
   { printf 'quarantined|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget"
     printf '%s\n' "$why"
+    if [ -n "$log_tail" ]; then
+      printf 'last lines of %s/log.txt:\n' "$rund"
+      printf '%s\n' "$log_tail"
+    fi
     [ -n "$cost" ] && printf '%s\n' "$cost"
     [ -n "$where" ] && printf '%s\n' "$where"
     [ -n "$kept" ] && printf '%s\n' "$kept"
   } > "$sdir/$slug"
 }
 
-_post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> <budget>
+_post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> <budget> [watchdog note]
   local slug="$1" branch="$2" wt="$3" rund="$4" verify="$5" rc="$6" started="$7" budget="$8"
+  local watchdog_note="${9:-}"
 
   local why=""
-  if [ "$rc" -eq 3 ]; then
+  if [ -n "$watchdog_note" ]; then
+    why="$watchdog_note"
+  elif [ "$rc" -eq 3 ]; then
     why="stopped at the time or price limit"
   elif [ "$rc" -ne 0 ]; then
     why="session exited with status $rc"
@@ -349,6 +446,10 @@ _post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> 
     printf 'Swarm item %s — see PLAN.md.\n' "$slug" > "$rund/pr-body-fallback.md"
     body="$rund/pr-body-fallback.md"
   fi
+  # The item is done whichever way the PR opens; the generation token has no
+  # successor to guard — and a lingering replaced session re-reading an
+  # absent token stands down too.
+  rm -f "$sdir/$slug.gen"
   if command -v gh >/dev/null 2>&1 \
     && gh pr create --draft --title "$title" --body-file "$body" --head "$branch" >>"$rund/log.txt" 2>&1; then
     printf 'done|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget" > "$sdir/$slug"
@@ -374,20 +475,56 @@ _cmd_next() {
     _die "murmuration is disabled for this project. Run 'aether enable murmuration' to re-enable." ;;
   esac
 
-  local qdir sdir rdir; qdir="$(_qdir)"; sdir="$(_sdir)"; rdir="$(_rdir)"
+  local qdir; qdir="$(_qdir)"
 
   if [ -n "$slug" ]; then
     [ -f "$qdir/$slug.md" ] || _die "no queue file for $slug"
-    if [ -f "$sdir/$slug" ]; then
-      printf 'refusing: %s already has a session (state file present)\n' "$slug"
-      return 0
-    fi
   else
     slug="$(_ready_first)"
     if [ -z "$slug" ]; then
-      printf 'nothing to launch: no ready item in the queue\n'
+      # A dep with no queue file is a typo in a plan file — fail loudly even
+      # when auto-selection would silently skip past the item.
+      local _b _m
+      while IFS= read -r _b; do
+        _m="$(_deps_missing "$_b")"
+        case "$_m" in *"(no queue file)"*)
+          _die "$_b depends on${_m%%(no queue file)*}, which has no queue file" ;; esac
+      done < <(_blocked_slugs)
+      if [ -n "$(_blocked_slugs | sed -n '1p')" ]; then
+        printf 'nothing to launch: every queued item waits on a dependency — murmuration status names them\n'
+      else
+        printf 'nothing to launch: no ready item in the queue\n'
+      fi
       return 0
     fi
+  fi
+
+  _launch "$slug" "$session_cmd" "$dry_run"
+}
+
+# The shared launch path — everything from the full-flock check to `launched`.
+# `next` and `retry` both end here; the item must have no state file on entry
+# (retry archives the quarantined state before it gets here, so this firing
+# means a plain double-launch).
+_launch() { # <slug> <session_cmd> <dry_run>
+  local slug="$1" session_cmd="$2" dry_run="$3"
+  local qdir sdir rdir; qdir="$(_qdir)"; sdir="$(_sdir)"; rdir="$(_rdir)"
+
+  if [ -f "$sdir/$slug" ]; then
+    printf 'refusing: %s already has a session (state file present)\n' "$slug"
+    return 0
+  fi
+
+  # Dependencies are a launch gate, and naming an item does not waive its
+  # graph: --slug and retry pass here too. A dep with no queue file is a
+  # typo in a plan file — an error, not a wait.
+  local _dep
+  for _dep in $(_dep_list "$slug"); do
+    [ -f "$qdir/$_dep.md" ] || _die "$slug depends on $_dep, which has no queue file"
+  done
+  if [ -n "$(_deps_missing "$slug")" ]; then
+    printf 'refusing: %s waits on%s\n' "$slug" "$(_deps_missing "$slug")"
+    return 0
   fi
 
   # A refusal is the flock saying it is full — exit 0, not an error.
@@ -409,7 +546,7 @@ _cmd_next() {
   [ -n "$budget" ] || budget="$(_cfg budget_minutes 90)"
   price="$(_qheader "$slug" price)"
   [ -n "$price" ] || price="$(_cfg price 5)"
-  [ -n "$session_cmd" ] || session_cmd=vibe
+  [ -n "$session_cmd" ] || session_cmd="$(_cfg session_command vibe)"
   # Refuse before anything is created: a malformed header would otherwise break
   # the launch arithmetic with a worktree already on disk.
   case "$budget" in *[!0-9]*) _die "budget_minutes is not a whole number: $budget" ;; esac
@@ -419,13 +556,58 @@ _cmd_next() {
   branch="$(_cfg branch_prefix swarm/)$slug"
   worktree="$(_worktree_path "$slug")"
 
+  # A local problem is named before the session CLI is blamed: an existing
+  # path is a registered worktree (remove it or pick another slug) or a
+  # wreck from an interrupted checkout ('rm -rf', 'git worktree prune') —
+  # "already exists" said neither, and the remedies differ radically.
+  # Dry-run plans around whatever is there; it does not launch.
+  local branch worktree
+  branch="$(_cfg branch_prefix swarm/)$slug"
+  worktree="$(_worktree_path "$slug")"
+  if [ "$dry_run" -eq 0 ] && [ -e "$worktree" ]; then
+    if git worktree list --porcelain 2>/dev/null | grep -Fqx "worktree $worktree"; then
+      _die "worktree $worktree already exists and is registered — remove it or pick another slug"
+    fi
+    _die "$worktree exists but is not a registered worktree — a wreck from an interrupted checkout; 'rm -rf' it or run 'git worktree prune'"
+  fi
+
+  # Feature-detect the session CLI before anything is created: a launcher
+  # that passes flags the CLI does not know kills every item in status 2
+  # with an argparse error nobody connects to the launcher. The probe runs
+  # only for the default `vibe` — a custom --session-command implements the
+  # documented contract, and a --help probe there gives false negatives.
+  # Dry-run warns instead of refusing: it plans, it does not launch.
+  if [ "$session_cmd" = vibe ]; then
+    local probe_help probe_missing="" _pf
+    if ! command -v "$session_cmd" >/dev/null 2>&1; then
+      if [ "$dry_run" -eq 1 ]; then
+        printf 'warning: session CLI %s not found on PATH — a real launch would refuse\n' "$session_cmd"
+      else
+        _die "session CLI '$session_cmd' not found on PATH — install it, or pass --session-command=<cmd>"
+      fi
+    else
+      probe_help="$("$session_cmd" --help 2>&1 || true)"
+      for _pf in --prompt-file --time-limit --output-dir; do
+        printf '%s\n' "$probe_help" | grep -q -- " $_pf" || probe_missing="$probe_missing $_pf"
+      done
+      if [ -n "$probe_missing" ]; then
+        if [ "$dry_run" -eq 1 ]; then
+          printf 'warning: session CLI %s lacks%s — a real launch would refuse (session command contract, README)\n' "$session_cmd" "$probe_missing"
+        else
+          _die "session CLI '$session_cmd' lacks$probe_missing — it cannot run a swarm session; upgrade it or pass --session-command=<adapter>"
+        fi
+      fi
+    fi
+  fi
+
   if [ "$dry_run" -eq 1 ]; then
     printf 'would launch %s\n  branch:    %s\n  worktree:  %s\n  budget:    %sm\n  price:     $%s\n  verify:    %s\n  session:   %s\n' \
       "$slug" "$branch" "$worktree" "$budget" "$price" "${verify:-(none)}" "$session_cmd"
+    [ -n "$(_qheader "$slug" depends)" ] \
+      && printf '  deps:      %s\n' "$(_qheader "$slug" depends)"
     return 0
   fi
 
-  [ -e "$worktree" ] && _die "worktree $worktree already exists"
   git worktree add "$worktree" -b "$branch" >/dev/null 2>&1 \
     || _die "could not create worktree $worktree (does branch $branch already exist?)"
   cp "$qdir/$slug.md" "$worktree/PLAN.md"
@@ -466,30 +648,162 @@ You may commit to this branch. You cannot push or open PRs — the launcher does
 Done means PLAN.md's verify command passes the number of consecutive runs PLAN.md states.
 Write a PR_BODY.md summarizing the change before you finish.
 If you stop before done, append a section "## Where this stands" to PR_BODY.md with what you tried and your best hypothesis.
+Do not commit PLAN.md or PR_BODY.md: they are the launcher's handoff, git-excluded for you, and two branches that each carry a PR_BODY.md collide at merge — the PR body lives on GitHub.
+Your generation token is the first line of $(_sdir)/$slug.gen — read it now, and again before every commit and every few minutes of work. If it no longer matches what you first read, a newer session has replaced you: stop immediately, write nothing more, and exit 0.
 EOF
+
+  # The session's two handoff files must never land on the branch: two
+  # items that each commit their own PR_BODY.md collide add/add at merge,
+  # and PLAN.md duplicates a file the repo already tracks under
+  # .aether/swarm/queue. The exclude rides the session's environment
+  # (git's GIT_CONFIG_* layer, 2.31+; older gits ignore it in silence and
+  # the handoff line is the net): the per-worktree exclude git does not
+  # read, the shared info/exclude would leak into the supervisor's
+  # checkout, and a worktree .gitignore would itself land on the branch —
+  # the very collision this prevents.
+  printf 'PLAN.md\nPR_BODY.md\n' > "$rund/exclude"
 
   local started; started=$(date +%s)
   # The wrapper subshell owns the state file end to end — writing `running`
   # from the parent after the fork would race a session that finishes fast
-  # (tests do) and resurrect a finished item as running. $$ here is the
-  # subshell: it lives exactly until post-processing ends, which is the
-  # liveness a status report wants, and its cmdline never matches the
-  # worktree path the kill-list targets.
+  # (tests do) and resurrect a finished item as running. The PID it records
+  # must be the subshell's own: in bash, $$ inside a ( … ) is still the
+  # parent's PID, and the parent exits right after printing `launched`, so
+  # recording it made every running item read STALE. $BASHPID is not an
+  # option either — macOS ships bash 3.2, where it does not exist (and with
+  # `set -u` the subshell dies on it). The parent instead hands the fork's
+  # $! over through the runs dir, and the subshell polls for it: the write
+  # is ordered, not raced.
+  local pidfile="$rund/wrapper-pid"
   (
     mkdir -p "$sdir"
-    printf 'running|%s|%s|%s|%s|%s\n' "$branch" "$worktree" "$$" "$started" "$budget" > "$sdir/$slug"
+    local i self=""
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      [ -f "$pidfile" ] && { self="$(cat "$pidfile")"; break; }
+      sleep 0.1
+    done
+    printf 'running|%s|%s|%s|%s|%s\n' "$branch" "$worktree" "$self" "$started" "$budget" > "$sdir/$slug"
+    _gen_write "$slug"
+    # The session runs as its own process group — set -m makes the
+    # background job a group leader (pgid = pid), so the whole tree,
+    # orphaned children included, dies with one signal, at the budget and
+    # at quarantine alike; a parent-walk cannot reach orphans once their
+    # leader is reaped. Job-control notifications ("[1]+ Terminated")
+    # print on the set -m shell's stderr: this subshell discards it, and
+    # the exit code crosses through the runs dir — disown would silence
+    # the notifications but corrupts wait's rc, which is the exit contract.
+    (
+    set -m
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile \
+      GIT_CONFIG_VALUE_0="$rund/exclude" \
     "$session_cmd" --workdir "$worktree" --trust \
       --prompt-file "$rund/handoff.md" \
       --agent swarm-worker \
       --time-limit $((budget * 60)) \
       --max-price "$price" \
       --output-dir "$rund/" \
-      --output streaming > "$rund/log.txt" 2>&1
-    rc=$?
-    _post_session "$slug" "$branch" "$worktree" "$rund" "$verify" "$rc" "$started" "$budget"
+      --output streaming > "$rund/log.txt" 2>&1 &
+    local sess_pid=$!
+    printf '%s\n' "$sess_pid" > "$rund/session-pgid"
+    # The watchdog babysits in its own background job: `wait` blocks on the
+    # session alone, so a fast session never waits on a sleep, and the
+    # watchdog dies (with its interval) as soon as the session is reaped.
+    (
+      local limit=$((budget * 60)) stage=0 over
+      while kill -0 "$sess_pid" 2>/dev/null; do
+        over=$(( $(date +%s) - started - limit ))
+        # The note is written before the signal: the launcher's `wait`
+        # returns the instant the session dies, and the note must already
+        # be on disk by then — a note written after the kill races the
+        # launcher's own teardown. If the signal finds nothing to kill,
+        # the session died on its own and the note is a lie: remove it.
+        if [ "$over" -ge 300 ] && [ "$stage" -lt 2 ]; then
+          stage=2
+          printf 'budget watchdog: the session outlived its budget by %ss — killed\n' "$over" > "$rund/watchdog.txt"
+          kill -s KILL -- "-$sess_pid" 2>/dev/null || rm -f "$rund/watchdog.txt"
+        elif [ "$over" -ge 0 ] && [ "$stage" -lt 1 ]; then
+          stage=1
+          printf 'budget watchdog: the session outlived its budget — terminated\n' > "$rund/watchdog.txt"
+          kill -s TERM -- "-$sess_pid" 2>/dev/null || rm -f "$rund/watchdog.txt"
+        fi
+        sleep 30
+      done
+    ) &
+    local wd_pid=$!
+    wait "$sess_pid"
+    printf '%s\n' "$?" > "$rund/session-rc"
+    kill "$wd_pid" 2>/dev/null
+    wait "$wd_pid" 2>/dev/null
+    ) 2>/dev/null
+    rc="$(cat "$rund/session-rc" 2>/dev/null)"
+    # A vanished rc means this wrapper's own inner subshell was killed —
+    # the session cannot be said to have finished.
+    [ -n "$rc" ] || rc=255
+    local watchdog_note=""
+    # rc != 0 is the watchdog's signature: a signalled process cannot exit
+    # 0, so a note paired with rc 0 is a stale lie from a lost race, not a
+    # budget stop.
+    if [ -f "$rund/watchdog.txt" ] && [ "$rc" -ne 0 ]; then
+      watchdog_note="$(cat "$rund/watchdog.txt")"
+      printf '%s\n' "$watchdog_note" >> "$rund/log.txt"
+    fi
+    _post_session "$slug" "$branch" "$worktree" "$rund" "$verify" "$rc" "$started" "$budget" "$watchdog_note"
   ) &
+  printf '%s\n' "$!" > "$pidfile"
   printf 'launched %s\n  branch:    %s\n  worktree:  %s\n  budget:    %sm  price: $%s\n  status:    murmuration status\n' \
     "$slug" "$branch" "$worktree" "$budget" "$price"
+}
+
+# ── retry ────────────────────────────────────────────────────────────────────
+
+# Relaunching a quarantined item without the four-step ritual it used to
+# demand (archive the note, drop the state, remove the worktree, delete the
+# branch — a refusal at each step, none naming the next). The load-bearing
+# guard is the branch: commits on it are work a human has not reviewed, and
+# that is not an item to run again.
+_cmd_retry() { # <slug> [--session-command=<cmd>]
+  local slug="" session_cmd="" a
+  for a in "$@"; do
+    case "$a" in
+      --session-command=*) session_cmd="${a#--session-command=}" ;;
+      --help) _usage; return 0 ;;
+      *) [ -n "$slug" ] || slug="$a" ;;
+    esac
+  done
+  [ -n "$slug" ] || _die "usage: murmuration retry <slug>"
+  case "$(_cfg enabled true)" in false|off|no|0)
+    _die "murmuration is disabled for this project. Run 'aether enable murmuration' to re-enable." ;;
+  esac
+
+  local qdir sdir; qdir="$(_qdir)"; sdir="$(_sdir)"
+  [ -f "$qdir/$slug.md" ] || _die "no queue file for $slug"
+  [ -f "$sdir/$slug" ] || _die "$slug has no session state — nothing to retry"
+  local state branch wt _rp _rs _rb
+  _state_read "$slug" state branch wt _rp _rs _rb
+  [ "$state" = quarantined ] \
+    || _die "$slug is $state, not quarantined — retry is for quarantined items"
+  if [ -n "$wt" ] && [ -e "$wt" ]; then
+    _die "worktree $wt still exists — the parking note says why it was kept; resolve it by hand first"
+  fi
+  local base
+  if git show-ref --verify --quiet "refs/heads/$branch"; then
+    base="$(git merge-base "$branch" HEAD)"
+    if [ "$(git rev-list --count "$base..$branch")" -gt 0 ]; then
+      _die "branch $branch has commits — that is work to review, not an item to rerun"
+    fi
+  fi
+
+  # Validated: mint the new generation first, so the replaced session stands
+  # down during the launch prep (worktree, warm-up, signing) rather than after
+  # it — then archive the note, drop the branch, hand the item back to the
+  # launch path. The archived note keeps the quarantine's evidence for the
+  # campaign's lifetime.
+  _gen_write "$slug"
+  mkdir -p "$sdir/parking"
+  mv "$sdir/$slug" "$sdir/parking/$slug-$(date +%s)"
+  git show-ref --verify --quiet "refs/heads/$branch" && git branch -d "$branch" >/dev/null
+  printf 'retrying %s — parking note archived under %s/parking/\n' "$slug" "$sdir"
+  _launch "$slug" "$session_cmd" 0
 }
 
 # ── prune ────────────────────────────────────────────────────────────────────
@@ -533,12 +847,14 @@ Usage:
   murmuration status                     render every queue item and session
   murmuration next [--dry-run] [--slug=<slug>] [--session-command=<cmd>]
                                          launch the top ready queue item
+  murmuration retry <slug> [--session-command=<cmd>]
+                                         relaunch a quarantined item
   murmuration prune [--dry-run]           remove worktrees of done items
   murmuration profile                    print the swarm-worker session policy
 
-status and prune are local-only; next pushes and opens a PR, and only after
-the session finished cleanly and its verify command passed. profile prints
-what next installs into ~/.vibe/agents/ on first use.
+status and prune are local-only; next and retry push and open a PR, and only
+after the session finished cleanly and its verify command passed. profile
+prints what next installs into ~/.vibe/agents/ on first use.
 EOF
 }
 
@@ -552,13 +868,14 @@ main() {
   # The repo root is needed by everything that touches the flock; `profile`
   # and `help` are repo-independent and must print anywhere.
   case "${1:-status}" in
-    status|next|prune)
+    status|next|retry|prune)
       _ROOT_CACHE="$(git rev-parse --show-toplevel 2>/dev/null)" \
         || _die "not inside a git repository" ;;
   esac
   case "${1:-status}" in
     status) _cmd_status ;;
     next) shift; _cmd_next "$@" ;;
+    retry) shift; _cmd_retry "$@" ;;
     prune) shift; _cmd_prune "$@" ;;
     profile) _profile ;;
     help|-h|--help) _usage ;;

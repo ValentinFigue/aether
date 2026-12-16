@@ -17,11 +17,22 @@
 # A key whose value is a shell command, per the schema — `config.<key>.type: command`
 # is already declared for test, lint, format, typecheck, build and coverage, while
 # coverage_min is `int`. Derived rather than listed, so the two cannot drift.
+# The type rides along in the schema rows (a controlled vocabulary, never a
+# value the user writes) because this runs once per displayed key and a spawn
+# each way was a quarter of `config show`.
 _cfg_is_command() {
   case "$1" in check.*) return 0 ;; esac
-  local plugin; plugin=$(_schema_plugin_for project "$1")
+  local rows row plugin type
+  # Warmed by the commands that ask per key; a cold caller (the trust preview
+  # reaches this without cmd_config) derives once, at the original cost.
+  if [ -n "${_SCHEMA_ALL+x}" ]; then rows="$_SCHEMA_ALL"; else rows=$(_schema_all); fi
+  case "$rows" in
+    *"project|$1|"*) row=${rows#*"project|$1|"}; row=${row%%$'\n'*} ;;
+    *) return 1 ;;
+  esac
+  plugin=${row%%|*}; type=${row#*|}
   [ -n "$plugin" ] || return 1
-  [ "$(_mf "$plugin" "config.$1.type")" = command ]
+  [ "$type" = command ]
 }
 
 # Resolve a key for one area. Command keys never inherit: a command in [project] is
@@ -104,6 +115,7 @@ _check_keys() {   # every command key an area sets, in a stable order
 
 cmd_check() {
   local raw=false all=false want="" a
+  _schema_warm   # the per-area command resolution below asks the schema per key
   for a in "$@"; do
     case "$a" in
       --raw) raw=true ;;

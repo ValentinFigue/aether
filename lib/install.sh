@@ -29,6 +29,7 @@ cmd_status_notes() {
 cmd_status() {
   printf 'aether v%s\n\n' "$VERSION"
 
+  _mf_warm   # one read per manifest; the loop below asks several keys per plugin
   for plugin in $(_plugins_available); do
     local section enabled_val
     section=$(_mf "$plugin" config_section); section="${section:-$plugin}"
@@ -713,6 +714,7 @@ cmd_install() {
   local scope="local" want=""
   WITH_CLAUDE_MD=false
   local no_bonsai=false
+  _mf_warm   # one read per manifest; the engine asks the manifests per plugin
   for arg in "$@"; do
     case "$arg" in
       global|--global) scope="global" ;;

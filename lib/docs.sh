@@ -69,7 +69,7 @@ except Exception: pass' 2>/dev/null)
     printf '%s\n' "$targets" | sed '/^$/d;s/^/target\t/'
     printf 'legacy\t%s\n' whetstone.config.md
     for p in $plugins; do printf 'legacy\t%s.config\n' "$p"; done
-    _schema_all | while IFS='|' read -r sec key plug; do
+    _schema_all | while IFS='|' read -r sec key plug _; do
       [ -n "$key" ] || continue
       printf 'schema\t%s\t%s\t%s\n' "$sec" "$key" "$(_mf "$plug" "config.$key.type")"
     done

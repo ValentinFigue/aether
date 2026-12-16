@@ -90,22 +90,76 @@ _cfg_unset() {
 # hand-written one-liners.
 # ═══════════════════════════════════════════════════════════════════════════
 
-# One line per declared key: section|key|plugin
+# One line per declared key: section|key|plugin|type — the type rides along
+# because _cfg_is_command asks it per displayed key and the spawn was a
+# quarter of `config show`.
 _schema_all() {
-  local repo plugin f default_section section key
+  # Memoised per invocation: config show and check ask the schema per key
+  # through _cfg_area, and re-deriving it reads every manifest each time.
+  # _schema_warm populates the variable; a direct caller derives once here.
+  if [ -n "${_SCHEMA_ALL+x}" ]; then printf '%s' "$_SCHEMA_ALL"; return 0; fi
+  local repo plugin dump
   repo=$(_repo_root) || return 0
   for plugin in $(_plugins_available); do
-    f="$repo/plugins/$plugin/aether.plugin"
-    [ -f "$f" ] || continue
-    default_section=$(_mf "$plugin" config_section); default_section="${default_section:-$plugin}"
-    while IFS= read -r key; do
-      [ -n "$key" ] || continue
-      section=$(_mf "$plugin" "config.$key.section")
-      printf '%s|%s|%s\n' "${section:-$default_section}" "$key" "$plugin"
-    done <<EOSCHEMA
-$(sed -n 's/^config\.\(.*\)\.doc:.*/\1/p' "$f")
-EOSCHEMA
+    eval "dump=\${_MFDUMP_$plugin-}"
+    if [ -z "$dump" ]; then
+      local f="$repo/plugins/$plugin/aether.plugin"
+      [ -f "$f" ] || continue
+      dump=$(cat "$f")
+    fi
+    # One pass per manifest. The key set is the same greedy ".doc:" match the
+    # per-line derivation used, and section and type take each key's first
+    # declared line, exactly as a _mf lookup would.
+    AETHER_SCHD="$dump" AETHER_SCHP="$plugin" awk '
+      BEGIN {
+        d = ENVIRON["AETHER_SCHD"]; p = ENVIRON["AETHER_SCHP"]
+        n = split(d, lines, "\n")
+        def = p
+        nk = 0
+        for (i = 1; i <= n; i++) {
+          l = lines[i]
+          if (index(l, "config_section:") == 1) {
+            v = substr(l, 16); sub(/^[ \t]+/, "", v); def = v
+          }
+          if (index(l, "config.") != 1) continue
+          rest = substr(l, 8)
+          last = 0; off = 1
+          while ((q = index(substr(rest, off), ".doc:")) > 0) {
+            last = off + q - 1; off = off + q + 5
+          }
+          if (last == 0) continue
+          nk++; keys[nk] = substr(rest, 1, last - 1)
+        }
+        for (i = 1; i <= n; i++) {
+          l = lines[i]
+          for (j = 1; j <= nk; j++) {
+            pre = "config." keys[j] "."
+            if (index(l, pre "section:") == 1 && !(j in secdone)) {
+              secdone[j]; sec[j] = substr(l, length(pre "section:") + 1)
+              sub(/^[ \t]+/, "", sec[j])
+            }
+            if (index(l, pre "type:") == 1 && !(j in typdone)) {
+              typdone[j]; typ[j] = substr(l, length(pre "type:") + 1)
+              sub(/^[ \t]+/, "", typ[j])
+            }
+          }
+        }
+        for (j = 1; j <= nk; j++) {
+          s = (j in sec) ? sec[j] : def
+          printf "%s|%s|%s|%s\n", s, keys[j], p, (j in typ) ? typ[j] : ""
+        }
+      }'
   done
+}
+
+# _schema_warm — one read per manifest (_mf_warm) and one schema derivation
+# per invocation, shared by every per-key helper below. The commands that ask
+# the schema per key call this first; one-off callers skip it and _schema_all
+# derives on demand.
+_schema_warm() {
+  [ -n "${_SCHEMA_ALL+x}" ] && return 0
+  _mf_warm
+  _SCHEMA_ALL=$(_schema_all)
 }
 
 # No `exit` in the awk: it would close the pipe while _schema_all is still
@@ -125,7 +179,7 @@ _schema_section() { case "$1" in project:*) printf project ;; *) printf '%s' "$1
 _schema_expanded() {
   local areas a section key plugin f rows checks
   areas=$(_project_areas)
-  rows=$(_schema_all)
+  rows=${_SCHEMA_ALL:-$(_schema_all)}
   checks=$( for f in "${AETHER_HOME:-$HOME/.aether}/config" .aether/config; do
       [ -f "$f" ] || continue
       aether_cfg_keys "$f" | awk -F'|' '$1 ~ /^project(:|$)/ && $2 ~ /^check\./ { print $1 "|" $2 }'
@@ -148,22 +202,60 @@ EOAREAS
 }
 
 _schema_plugin_for() {   # section|key -> owning plugin
-  local sec; sec=$(_schema_section "$1")
+  local sec rows; sec=$(_schema_section "$1")
   case "$sec|$2" in project\|check.*) printf temper; return 0 ;; esac
-  _schema_all | awk -F'|' -v s="$sec" -v k="$2" '$1 == s && $2 == k && !f { print $3; f = 1 }'
+  rows=${_SCHEMA_ALL:-$(_schema_all)}
+  awk -F'|' -v s="$sec" -v k="$2" '$1 == s && $2 == k && !f { print $3; f = 1 }' <<EOP
+$rows
+EOP
 }
 
 # Which layer supplied the live value: "layer|file|line", or "default||".
+#
+# aether_cfg_lineno answers one key per invocation of itself; config show
+# needs every key, so each live file is dumped once as "section|key|line"
+# and the per-key lookups below read the dump in memory. The pre-1.0 legacy
+# files are per-section and almost never exist, so the existence check is
+# memoised per section — every default-layer key used to pay two spawns to
+# learn that.
+_cfg_lines() { # <file> — every "section|key|line" a config file sets
+  local file="$1"
+  [ -f "$file" ] || return 0
+  awk '
+    { sub(/\r$/, "") }
+    /^[[:space:]]*#/ { next }
+    /^\[.*\]$/ { cur = substr($0, 2, length($0) - 2); next }
+    {
+      line = $0; sub(/^[[:space:]]+/, "", line)
+      i = index(line, ":")
+      if (i > 1) print cur "|" substr(line, 1, i - 1) "|" NR
+    }' "$file"
+}
+
 _cfg_origin() {
   local section="$1" key="$2" f ln
-  for pair in "project|$(_cfg_file local)" "global|$(_cfg_file global)"; do
-    f="${pair#*|}"; ln=$(aether_cfg_lineno "$f" "$section" "$key")
-    [ -n "$ln" ] && { printf '%s|%s|%s' "${pair%%|*}" "$f" "$ln"; return 0; }
-  done
-  for pair in "legacy project|./$section.config" "legacy global|$HOME/.claude/$section.config"; do
-    f="${pair#*|}"; ln=$(aether_cfg_lineno "$f" "" "$key")
-    [ -n "$ln" ] && { printf '%s|%s|%s' "${pair%%|*}" "$f" "$ln"; return 0; }
-  done
+  ln=""
+  case "$_CFG_LINES_project" in *"$section|$key|"*)
+    ln=${_CFG_LINES_project#*"$section|$key|"}; ln=${ln%%$'\n'*} ;; esac
+  [ -n "$ln" ] && { printf 'project|%s|%s' "$(_cfg_file local)" "$ln"; return 0; }
+  ln=""
+  case "$_CFG_LINES_global" in *"$section|$key|"*)
+    ln=${_CFG_LINES_global#*"$section|$key|"}; ln=${ln%%$'\n'*} ;; esac
+  [ -n "$ln" ] && { printf 'global|%s|%s' "$(_cfg_file global)" "$ln"; return 0; }
+  case " ${_CFG_LEGACY_SEEN:-} " in *" $section "*) ;; *)
+    _CFG_LEGACY_SEEN="${_CFG_LEGACY_SEEN:-} $section"
+    if [ -f "./$section.config" ] || [ -f "$HOME/.claude/$section.config" ]; then
+      _CFG_LEGACY_HIT="${_CFG_LEGACY_HIT:-}$section "
+    fi
+  ;; esac
+  case " ${_CFG_LEGACY_HIT:-} " in *" $section "*)
+    for pair in "legacy project|./$section.config" "legacy global|$HOME/.claude/$section.config"; do
+      f="${pair#*|}"
+      [ -f "$f" ] || continue
+      ln=$(aether_cfg_lineno "$f" "" "$key")
+      [ -n "$ln" ] && { printf '%s|%s|%s' "${pair%%|*}" "$f" "$ln"; return 0; }
+    done
+  ;; esac
   printf 'default||'
 }
 
@@ -176,8 +268,12 @@ _plugin_section_for() {
   # No `exit` in the awk — see the note under _schema_plugin_for. Exiting early closes
   # the pipe while _schema_all is still writing, and bash on Linux reports the EPIPE as
   # `printf: write error: Broken pipe` into whatever the caller captured.
-  local s
-  s=$(_schema_all | awk -F'|' -v p="$1" -v k="$2" '$3 == p && $2 == k && !f { print $1; f = 1 }')
+  local s rows
+  rows=${_SCHEMA_ALL:-$(_schema_all)}
+  s=$(awk -F'|' -v p="$1" -v k="$2" '$3 == p && $2 == k && !f { print $1; f = 1 }' <<EOPS
+$rows
+EOPS
+)
   [ -n "$s" ] && { printf '%s' "$s"; return 0; }
   # Unknown key: fall back to the plugin's own section so `cmd_config set` reaches its
   # "no plugin declares this" warning instead of us inventing a section here.
@@ -188,7 +284,10 @@ _plugin_section_for() {
 # The `exit` here is in END, after all input is read, so it cannot close the pipe early.
 _is_known_section() {
   [ -n "$1" ] || return 1
-  _schema_all | awk -F'|' -v s="$1" '$1 == s { found = 1 } END { exit !found }'
+  local rows; rows=${_SCHEMA_ALL:-$(_schema_all)}
+  awk -F'|' -v s="$1" '$1 == s { found = 1 } END { exit !found }' <<EOK
+$rows
+EOK
 }
 
 _split_key() {           # temper.auto_nudge_lines -> "temper auto_nudge_lines"
@@ -213,6 +312,36 @@ _cfg_show_wanted() {
   return 1
 }
 
+# Three manifest values in one spawn: the config-show loop used to pay one
+# awk per value per displayed key, which was most of the command's wall time.
+# The per-field lookups take the key's first declared line, exactly as three
+# _mf calls would.
+_cfg_manifest_row() { # <plugin> <key> -> "default\x01doc\x01used_by"
+  local plugin="$1" key="$2" dump
+  eval "dump=\${_MFDUMP_$plugin-}"
+  if [ -z "$dump" ]; then
+    local repo f
+    repo=$(_repo_root) || return 0
+    f="$repo/plugins/$plugin/aether.plugin"
+    [ -f "$f" ] || return 0
+    dump=$(cat "$f")
+  fi
+  AETHER_ROWD="$dump" AETHER_ROWK="$key" awk 'BEGIN {
+    d = ENVIRON["AETHER_ROWD"]; k = ENVIRON["AETHER_ROWK"]
+    n = split(d, lines, "\n")
+    dpre = "config." k ".default:"
+    opre = "config." k ".doc:"
+    upre = "config." k ".used_by:"
+    for (i = 1; i <= n; i++) {
+      l = lines[i]
+      if (!ds && index(l, dpre) == 1) { ds = 1; def = substr(l, length(dpre) + 1); sub(/^[ \t]+/, "", def) }
+      if (!os && index(l, opre) == 1) { os = 1; doc = substr(l, length(opre) + 1); sub(/^[ \t]+/, "", doc) }
+      if (!us && index(l, upre) == 1) { us = 1; used = substr(l, length(upre) + 1); sub(/^[ \t]+/, "", used) }
+    }
+    printf "%s\001%s\001%s\n", def, doc, used
+  }'
+}
+
 cmd_config_show() {
   local want="${1:-}" values=false raw=false
   case " $* " in *" --values "*) values=true ;; esac
@@ -223,12 +352,17 @@ cmd_config_show() {
   case " $* " in *" --raw "*) raw=true; values=true ;; esac
   case "$want" in --*) want="" ;; esac
 
+  # One pass per live config file: the per-key origin lookups below read these
+  # dumps in memory instead of spawning an awk per key per file.
+  [ -n "${_CFG_LINES_project+x}" ] || _CFG_LINES_project=$(_cfg_lines "$(_cfg_file local)")
+  [ -n "${_CFG_LINES_global+x}" ]  || _CFG_LINES_global=$(_cfg_lines "$(_cfg_file global)")
+
   if [ "$raw" = true ]; then
-    local section key plugin val
-    while IFS='|' read -r section key plugin; do
+    local section key plugin val row
+    while IFS='|' read -r section key plugin _; do
       _cfg_show_wanted "$want" "$section" "$raw" || continue
       val=$(_cfg_area "$section" "$key")
-      [ -z "$val" ] && val=$(_mf "$plugin" "config.$key.default")
+      [ -z "$val" ] && { row=$(_cfg_manifest_row "$plugin" "$key"); val=${row%%$'\001'*}; }
       [ -n "$val" ] && printf '%s: %s\n' "$key" "$val"
     done <<EORAW
 $(_schema_expanded)
@@ -236,14 +370,17 @@ EORAW
     return 0
   fi
 
-  local last="" section key plugin val def origin layer file line doc used
-  while IFS='|' read -r section key plugin; do
+  local last="" section key plugin val def origin layer file line doc used row
+  while IFS='|' read -r section key plugin _; do
     _cfg_show_wanted "$want" "$section" "$raw" || continue
     if [ "$section" != "$last" ]; then
       printf '\n[%s]\n' "${section:-suite}"; last="$section"
     fi
     val=$(_cfg_area "$section" "$key")
-    def=$(_mf "$plugin" "config.$key.default")
+    row=$(_cfg_manifest_row "$plugin" "$key")
+    def=${row%%$'\001'*}
+    doc=${row#*$'\001'}; doc=${doc%%$'\001'*}
+    used=${row##*$'\001'}
     origin=$(_cfg_origin "$section" "$key")
     layer="${origin%%|*}"; file="${origin#*|}"; line="${file#*|}"; file="${file%%|*}"
     file="${file/#$HOME/~}"
@@ -255,8 +392,6 @@ EORAW
       printf '  %-20s %-22s %s · %s:%s\n' "$key" "$val" "$layer" "$file" "$line"
     fi
     if [ "$values" = false ]; then
-      doc=$(_mf "$plugin" "config.$key.doc")
-      used=$(_mf "$plugin" "config.$key.used_by")
       [ -n "$doc" ] && printf '      %s\n' "$doc"
       [ -n "$used" ] && printf '      used by: %s\n' "$used"
     fi
@@ -304,6 +439,7 @@ cmd_config_explain() {
 _doctor_config() {
   local schema resolved=0
   schema=$(_schema_all)
+  _mf_warm   # the per-key checks below ask the manifests per declared key
 
   local f scope pair section key known suggestion
   for pair in "global|$(_cfg_file global)" "project|$(_cfg_file local)"; do
@@ -432,6 +568,7 @@ cmd_config_doctor() {
 }
 cmd_config() {
   local sub="${1:-show}"; shift 2>/dev/null || true
+  _schema_warm   # every subcommand below asks the schema; read it once
   case "$sub" in
     show)    cmd_config_show "$@" ;;
     explain) cmd_config_explain "$@" ;;
@@ -511,7 +648,7 @@ _seed_config() {
     printf '# aether config — every key below is commented out at its default.\n'
     printf '# Uncomment a line to change it.  `aether config show` prints what is live.\n'
     local last="" section key plugin doc def used
-    while IFS='|' read -r section key plugin; do
+    while IFS='|' read -r section key plugin _; do
       [ "$section" = "$last" ] || { printf '\n[%s]\n' "$section"; last="$section"; }
       doc=$(_mf "$plugin" "config.$key.doc")
       def=$(_mf "$plugin" "config.$key.default")

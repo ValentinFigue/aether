@@ -76,12 +76,59 @@ _repo_root() {
 # SLOWER, because `${all#*"$needle"}` over a 400-line string, ~150 times, is
 # quadratic in bash. Fewer processes is not the same as less work.
 _mf() {
-  local plugin="$1" key="$2" repo
-  repo=$(_repo_root) || return 1
-  local f="$repo/plugins/$plugin/aether.plugin"
-  [ -f "$f" ] || return 1
-  awk -v k="$key" 'index($0, k ":") == 1 {
-    v = substr($0, length(k) + 2); sub(/^[[:space:]]+/, "", v); print v; exit }' "$f"
+  local plugin="$1" key="$2" dump
+  # A plugin name that is not an identifier cannot have a dump variable and
+  # cannot have a manifest either; skip straight to the path check, which is
+  # the behaviour the file-based reader had.
+  case "$plugin" in ''|*[!a-zA-Z0-9_-]*) dump="" ;;
+    *) eval "dump=\${_MFDUMP_$plugin-}" ;;
+  esac
+  # Warm, the manifest is already in memory and one awk answers from it; cold,
+  # one awk reads the file itself — the same one spawn the file-based reader
+  # cost, so an unwarmed caller is no heavier than before. Values go through
+  # ENVIRON, not -v: `-v` rewrites backslashes in its argument, and manifest
+  # values contain them.
+  if [ -n "$dump" ]; then
+    AETHER_MFK="$key" AETHER_MFD="$dump" awk 'BEGIN {
+      d = ENVIRON["AETHER_MFD"]; k = ENVIRON["AETHER_MFK"]
+      n = split(d, lines, "\n")
+      for (i = 1; i <= n; i++)
+        if (index(lines[i], k ":") == 1) {
+          v = substr(lines[i], length(k) + 2)
+          sub(/^[[:space:]]+/, "", v)
+          print v; exit
+        }
+    }'
+  else
+    local repo f
+    repo=$(_repo_root) || return 1
+    f="$repo/plugins/$plugin/aether.plugin"
+    [ -f "$f" ] || return 1
+    AETHER_MFK="$key" AETHER_MFF="$f" awk 'BEGIN {
+      k = ENVIRON["AETHER_MFK"]
+      while ((getline l < ENVIRON["AETHER_MFF"]) > 0)
+        if (index(l, k ":") == 1) {
+          v = substr(l, length(k) + 2)
+          sub(/^[[:space:]]+/, "", v)
+          print v
+          exit
+        }
+    }'
+  fi
+}
+
+# _mf_warm — read every available manifest once per invocation. The commands
+# that ask the schema per key (config, check, doctor) call this first so
+# their per-key _mf calls answer from memory; one-off callers never pay for
+# it and _mf loads lazily instead.
+_mf_warm() {
+  [ -n "${_MFWARM:-}" ] && return 0
+  local repo plugin
+  repo=$(_repo_root) || return 0
+  for plugin in $(_plugins_available); do
+    eval "_MFDUMP_$plugin=\$(cat \"$repo/plugins/$plugin/aether.plugin\" 2>/dev/null)"
+  done
+  _MFWARM=1
 }
 
 

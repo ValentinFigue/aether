@@ -52,8 +52,9 @@ prompt — and the agent cannot answer it, you do. See [Strict mode](#strict-mod
 
 ### Does it hold up
 
-A tool that tells you to check your work should be checkable. **1083 assertions across
-18 files, plus an acceptance layer** that covers what a unit test cannot: nine hostile
+A tool that tells you to check your work should be checkable. **Over a thousand
+assertions across the suite's test files, plus an acceptance layer** that covers what a
+unit test cannot: nine hostile
 hook payloads where none may exit 2 or write to stderr, `--dry-run` leaving `$HOME`
 byte-identical, four consecutive installs producing identical state, and an upgrade from
 the previous release with no dangling hooks. The hook's cost is measured against that
@@ -664,7 +665,7 @@ the run ends, with a progress line per file as it finishes. `AETHER_TEST_JOBS=1`
 restores the old serial run, one file at a time with output streamed as it goes.
 
 ```bash
-bash tests/run.sh                  # 1083 assertions across 18 files, ~2 min
+bash tests/run.sh                  # the whole suite, ~2 min
 bash tests/run.sh doctor           # one file
 bash tests/run.sh config           # the config, trust and migration tests
 bash tests/run.sh hookcost         # interpreter count, bypass precision, the budget

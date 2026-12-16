@@ -5,15 +5,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 . "$REPO/tests/lib.sh"
 
 CLI="$REPO/bin/aether"
-# Read from the source rather than restated, so a release does not fail the tests.
-VER=$(sed -n 's/^VERSION="\(.*\)"/\1/p' "$CLI")
-
-FAKE_HOMES=()
-new_home() { local h; h=$(mktemp -d); FAKE_HOMES+=("$h"); printf '%s' "$h"; }
-cleanup() { for h in "${FAKE_HOMES[@]}"; do rm -rf "$h"; done; }
-trap cleanup EXIT
-
-jsonq() { python3 -c "$2" "$1" 2>/dev/null; }
+# The version read, the fake-HOME registry and jsonq come from tests/lib.sh.
 
 # ── basics ───────────────────────────────────────────────────────────────────
 suite "basics"

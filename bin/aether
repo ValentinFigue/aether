@@ -3802,6 +3802,26 @@ MEOF
   printf '\naether v%s installed (%s). Restart Claude Code to activate.\n' "$VERSION" "$scope"
 }
 
+# _forward_native <plugin> <args...> — exec a cli.native plugin's own CLI.
+#
+# Resolution mirrors the shims: the clone's copy first, then the installed
+# copy, then PATH — otherwise a checkout would defer to whatever stale
+# version happens to be installed globally.
+_forward_native() {
+  local plugin="$1"; shift
+  local cli repo bin
+  cli=$(_mf "$plugin" cli) || cli=""
+  [ -n "$cli" ] || { printf 'aether: %s declares cli.native but no cli\n' "$plugin" >&2; exit 1; }
+  if repo=$(_repo_root 2>/dev/null); then
+    [ -x "$repo/plugins/$plugin/bin/$cli" ] && exec "$repo/plugins/$plugin/bin/$cli" "$@"
+  fi
+  bin="$(_cli_dir global)/$cli"
+  [ -x "$bin" ] && exec "$bin" "$@"
+  command -v "$cli" >/dev/null 2>&1 && exec "$cli" "$@"
+  printf 'aether: cannot find the %s CLI — re-run install.sh\n' "$cli" >&2
+  exit 1
+}
+
 COMMAND="${1:-help}"
 shift || true
 
@@ -3834,6 +3854,20 @@ case "$COMMAND" in
     # both `cairn status` and `aether cairn status`.
     if _plugins_available 2>/dev/null | grep -qx "$COMMAND"; then
       _PLUGIN="$COMMAND"; sub="${1:-status}"; shift || true
+      # A cli.native plugin owns subcommands the suite surface does not
+      # define (murmuration: next, retry, prune, profile). Forward those,
+      # plus help — aether's usage cannot serve a plugin it has never heard
+      # of. The shim plugins never set cli.native (their CLIs exec
+      # `aether <plugin> "$@"`, so forwarding would recurse infinitely), and
+      # generic `status` stays on aether's dispatch — no behavior change.
+      # The keep-list is the suite surface: the same subcommands the case
+      # below defines, minus help.
+      if [ "$(_mf "$_PLUGIN" cli.native)" = true ]; then
+        case "$sub" in
+          status|enable|disable|install|uninstall|update|hook|config) ;;
+          *) _forward_native "$_PLUGIN" "$sub" "$@" ;;
+        esac
+      fi
       case "$sub" in
         status)    cmd_status "$_PLUGIN" ;;
         enable)    cmd_enable "$@" ;;

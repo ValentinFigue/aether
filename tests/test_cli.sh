@@ -107,6 +107,44 @@ for c in "temper config set auto_nudge_lines 300" "temper config get auto_nudge_
   else fail "no stderr from: $c" "${err%%$'\n'*}"; fi
 done
 
+# ── native plugin forwarding ────────────────────────────────────────────────
+# murmuration declares cli.native: its CLI owns subcommands the generic plugin
+# dispatch never defined, so `aether murmuration prune` used to die on
+# "Unknown murmuration subcommand". Forwarding must reach the clone's binary
+# end to end, while the shim plugins keep the old surface exactly.
+suite "native plugin forwarding"
+NF_HOME=$(new_home)
+NF_DIR=$(mktemp -d); FAKE_HOMES+=("$NF_DIR")
+( cd "$NF_DIR" && git init -q . && mkdir -p .aether )
+
+nf() { ( cd "$NF_DIR" && env HOME="$NF_HOME" AETHER_REPO="$REPO" bash "$CLI" murmuration "$@" 2>&1 ); }
+
+out=$(nf profile); e=$?
+assert_exit 0 "$e" "aether murmuration profile forwards and exits 0"
+assert_contains "$out" "swarm-worker" "…running the plugin's own CLI"
+
+out=$(nf help); e=$?
+assert_exit 0 "$e" "aether murmuration help forwards and exits 0"
+assert_contains "$out" "murmuration prune" "…printing murmuration's usage"
+case "$out" in
+  *"aether update"*) fail "murmuration help no longer prints aether's usage" "found aether's usage" ;;
+  *) pass "murmuration help no longer prints aether's usage" ;;
+esac
+
+out=$(nf prune); e=$?
+assert_exit 0 "$e" "aether murmuration prune forwards and exits 0"
+
+# The suite surface stays on aether's dispatch — no behavior change.
+out=$(nf status); e=$?
+assert_exit 0 "$e" "aether murmuration status stays on aether's dispatch"
+assert_contains "$out" "murmuration" "…and reports the plugin"
+
+# The shim plugins do not set cli.native: an unknown subcommand still errors
+# rather than being forwarded to a CLI that would exec aether again.
+out=$(pc cairn prune); e=$?
+assert_exit 1 "$e" "unknown subcommand on a shim plugin still exits 1"
+assert_contains "$out" "Unknown cairn subcommand: prune" "…with the generic error"
+
 # ── status against a real install ────────────────────────────────────────────
 suite "status"
 H=$(new_home)

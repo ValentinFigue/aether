@@ -31,6 +31,12 @@ skills: swarm-shepherd
 cli: murmuration
 cli.strategy: copy
 cli.scopes: global
+# cli.native: this CLI owns subcommands aether's generic plugin dispatch does
+# not define (next, retry, prune, profile), so aether forwards them here.
+# The four shim CLIs (cairn, temper, whetstone, bonsai) exec
+# `aether <plugin> "$@"` and must never set it — forwarding to them would
+# recurse infinitely.
+cli.native: true
 
 # ── settings.json ────────────────────────────────────────────────────────────
 permissions: Bash Read Write

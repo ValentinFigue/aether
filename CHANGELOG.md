@@ -11,6 +11,8 @@ number. Their individual histories are preserved under
 
 ### Added
 
+- **`aether version` names a stale install** — the command compared version strings, which stay equal across a `git pull` while the installed CLI drifts from the clone; it now hashes the installed `bin/aether` against the clone's copy (both paths the install engine already knows) and prints `installed CLI differs from the clone — re-run install.sh or aether update` when they diverge. Silent whenever either side cannot be read — no install, no recorded clone, no hash tool — so the matching case prints exactly what it always did.
+
 - **murmuration plugin — `/flock-next` · `/flock-status` · `swarm-shepherd` skill · `murmuration` CLI** — a supervised
   swarm of coding agents on any decomposable problem. The queue is the committed plan files under
   `.aether/swarm/queue/` (written once by the supervisor); `flock-next` turns the top ready one into a headless coding

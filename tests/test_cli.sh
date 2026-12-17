@@ -23,6 +23,27 @@ assert_contains "$out" "aether version" "help documents version"
 out=$(bash "$CLI" nonsense 2>&1); e=$?
 assert_exit 1 "$e" "unknown subcommand exits 1"
 
+# ── version staleness ─────────────────────────────────────────────────────────
+# The version string says nothing about whether the installed CLI still matches
+# this clone — that is the omission the staleness line closes. A fabricated
+# install stands in for `install.sh --global`: manifest plus a copy of bin/aether
+# in the CLI dir.
+suite "version staleness"
+HV=$(new_home)
+mkdir -p "$HV/.aether" "$HV/.local/bin"
+printf 'version=%s\nscope=global\nrepo=%s\n' "$VER" "$REPO" > "$HV/.aether/manifest"
+cp "$CLI" "$HV/.local/bin/aether"
+out=$(env HOME="$HV" bash "$CLI" version 2>&1); e=$?
+assert_exit 0 "$e" "version exits 0 when the install matches"
+expected=$(printf 'aether %s (CLI)\naether %s (installed)' "$VER" "$VER")
+assert_eq "$expected" "$(printf '%s' "$out")" "matching install prints the same output as before"
+
+printf '# a stale edit\n' >> "$HV/.local/bin/aether"
+out=$(env HOME="$HV" bash "$CLI" version 2>&1); e=$?
+assert_exit 0 "$e" "version exits 0 when the install differs"
+assert_contains "$out" "installed CLI differs from the clone" "a differing install is named"
+assert_contains "$out" "re-run install.sh or aether update" "the staleness line names both cures"
+
 # ── plugin config subcommands ────────────────────────────────────────────────
 # `temper config set auto_nudge_lines 300` used to reach `cmd_config show` with the rest
 # as trailing arguments, which ignores them: it printed the config and exited 0 having

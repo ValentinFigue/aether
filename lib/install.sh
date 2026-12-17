@@ -157,6 +157,31 @@ cmd_version() {
   installed=$(_manifest_get "version") || installed=""
   printf 'aether %s (CLI)\n' "$VERSION"
   [ -n "$installed" ] && printf 'aether %s (installed)\n' "$installed"
+  _version_staleness
+  return 0
+}
+
+# The version string alone lies by omission after a git pull: the clone moves
+# on and the installed CLI stays where install.sh put it. Hash both copies —
+# the engine copies bin/aether to the CLI dir, so both paths are known — and
+# say one line when they diverge. Silent whenever either side cannot be read
+# (no install, no recorded clone, no hash tool): a false "differs" would be
+# worse than the omission.
+_version_staleness() {
+  local scope repo inst clone sha_inst sha_clone
+  command -v aether_sha >/dev/null 2>&1 || return 0
+  scope=$(_manifest_get "scope") || scope=""
+  scope="${scope:-global}"
+  inst="$(_cli_dir "$scope")/aether"
+  [ -f "$inst" ] || return 0
+  repo=$(_repo_root 2>/dev/null) || return 0
+  clone="$repo/bin/aether"
+  [ -f "$clone" ] || return 0
+  sha_inst=$(aether_sha < "$inst") || return 0
+  sha_clone=$(aether_sha < "$clone") || return 0
+  [ -n "$sha_inst" ] && [ -n "$sha_clone" ] || return 0
+  [ "$sha_inst" = "$sha_clone" ] && return 0
+  printf 'installed CLI differs from the clone — re-run install.sh or aether update\n'
   return 0
 }
 

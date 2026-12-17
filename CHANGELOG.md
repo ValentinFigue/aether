@@ -11,6 +11,8 @@ number. Their individual histories are preserved under
 
 ### Added
 
+- **capture/assert helpers in tests/lib.sh** — the BEFORE/AFTER byte-identity pattern the lib refactor improvised by hand is now `capture_out <name> <command...>` plus `assert_same_out <name> <command...>`: stdout stored under a per-test throwaway dir, rerun, and `cmp`-ed, so every future refactor gets the gate for one call. `config show temper` is the worked example; the rest of the suite converts as tests touch them.
+
 - **`tests/run.sh --repeat N`** — the suite runs the whole selection (or the named file) N times, 1–10 and refused outside it, and names any file that failed some runs but not all at the end (`test_foo.sh failed on run 3 of 5`). The repeat loop wraps the parallel and serial runners rather than living inside them, so what gets parallelised is unchanged, and the no-external-dependencies claim still holds.
 
 - **`aether version` names a stale install** — the command compared version strings, which stay equal across a `git pull` while the installed CLI drifts from the clone; it now hashes the installed `bin/aether` against the clone's copy (both paths the install engine already knows) and prints `installed CLI differs from the clone — re-run install.sh or aether update` when they diverge. Silent whenever either side cannot be read — no install, no recorded clone, no hash tool — so the matching case prints exactly what it always did.

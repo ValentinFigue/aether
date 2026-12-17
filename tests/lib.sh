@@ -56,6 +56,39 @@ assert_contains() {
   esac
 }
 
+# ── Capture/diff helpers ─────────────────────────────────────────────────────
+# The BEFORE/AFTER byte-identity pattern the lib refactor improvised by hand:
+# capture a command's output once, run it again after whatever is under test,
+# and require not one byte of drift. stdout only — stderr carries timing and
+# progress noise no byte-identity gate should have to predict.
+
+capture_out() { # <name> <command...> — store the command's stdout under <name>
+  local name="$1"; shift
+  if [ -z "${CAPTURE_DIR:-}" ]; then
+    CAPTURE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/aether-capture.XXXXXXXX")
+    CLEANUP_DIRS+=("$CAPTURE_DIR")
+  fi
+  "$@" > "$CAPTURE_DIR/$name"
+}
+
+assert_same_out() { # <name> <command...> — rerun and demand byte-identical stdout
+  local name="$1" again; shift
+  if [ -z "${CAPTURE_DIR:-}" ] || [ ! -f "$CAPTURE_DIR/$name" ]; then
+    fail "$name: no earlier capture to compare against" "call capture_out $name first"
+    return 0
+  fi
+  again="$CAPTURE_DIR/$name.again"
+  "$@" > "$again"
+  if cmp -s "$CAPTURE_DIR/$name" "$again"; then
+    pass "$name: output is byte-identical across runs"
+  else
+    fail "$name: output drifted from the earlier capture" \
+         "diff of the two captures:" \
+         "$(diff "$CAPTURE_DIR/$name" "$again" | head -5)"
+  fi
+  rm -f "$again"
+}
+
 # aether_functions <repo> — define the CLI's full function surface in this
 # shell: the config reader, every lib module, and whatever still lives in
 # bin/aether above the runtime marker. For tests that call engine internals
@@ -169,14 +202,19 @@ assert_severity() {
 # Throwaway HOME. Tests never `export HOME`: it would silently redirect the
 # rest of the suite at the real home directory. Each fake HOME is registered
 # here and removed by the trap on exit. The ${arr+...} form keeps cleanup valid
-# under `set -u` with an empty array on bash 3.2.
+# under `set -u` with an empty array on bash 3.2. CLEANUP_DIRS holds the
+# capture_out throwaway, removed the same way; it is a sibling registry rather
+# than a second fake HOME.
 FAKE_HOMES=()
+CLEANUP_DIRS=()
 new_home() {
   local h; h=$(mktemp -d)
   FAKE_HOMES+=("$h")
   printf '%s' "$h"
 }
-cleanup() { for h in ${FAKE_HOMES[@]+"${FAKE_HOMES[@]}"}; do rm -rf "$h"; done; }
+cleanup() {
+  for h in ${FAKE_HOMES[@]+"${FAKE_HOMES[@]}"} ${CLEANUP_DIRS[@]+"${CLEANUP_DIRS[@]}"}; do rm -rf "$h"; done
+}
 trap cleanup EXIT
 
 # jq-free JSON probe.

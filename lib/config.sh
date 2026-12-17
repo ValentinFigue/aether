@@ -213,25 +213,11 @@ EOP
 # Which layer supplied the live value: "layer|file|line", or "default||".
 #
 # aether_cfg_lineno answers one key per invocation of itself; config show
-# needs every key, so each live file is dumped once as "section|key|line"
-# and the per-key lookups below read the dump in memory. The pre-1.0 legacy
-# files are per-section and almost never exist, so the existence check is
-# memoised per section — every default-layer key used to pay two spawns to
-# learn that.
-_cfg_lines() { # <file> — every "section|key|line" a config file sets
-  local file="$1"
-  [ -f "$file" ] || return 0
-  awk '
-    { sub(/\r$/, "") }
-    /^[[:space:]]*#/ { next }
-    /^\[.*\]$/ { cur = substr($0, 2, length($0) - 2); next }
-    {
-      line = $0; sub(/^[[:space:]]+/, "", line)
-      i = index(line, ":")
-      if (i > 1) print cur "|" substr(line, 1, i - 1) "|" NR
-    }' "$file"
-}
-
+# needs every key, so each live file is dumped once as "section|key|line" —
+# by aether_cfg_lines, the shared reader's parser, which the per-key lookups
+# below read in memory. The pre-1.0 legacy files are per-section and almost
+# never exist, so the existence check is memoised per section — every
+# default-layer key used to pay two spawns to learn that.
 _cfg_origin() {
   local section="$1" key="$2" f ln
   ln=""
@@ -352,10 +338,11 @@ cmd_config_show() {
   case " $* " in *" --raw "*) raw=true; values=true ;; esac
   case "$want" in --*) want="" ;; esac
 
-  # One pass per live config file: the per-key origin lookups below read these
-  # dumps in memory instead of spawning an awk per key per file.
-  [ -n "${_CFG_LINES_project+x}" ] || _CFG_LINES_project=$(_cfg_lines "$(_cfg_file local)")
-  [ -n "${_CFG_LINES_global+x}" ]  || _CFG_LINES_global=$(_cfg_lines "$(_cfg_file global)")
+  # One pass per live config file, answered by the shared reader's parser: the
+  # per-key origin lookups below read these dumps in memory instead of
+  # spawning an awk per key per file.
+  [ -n "${_CFG_LINES_project+x}" ] || _CFG_LINES_project=$(aether_cfg_lines "$(_cfg_file local)")
+  [ -n "${_CFG_LINES_global+x}" ]  || _CFG_LINES_global=$(aether_cfg_lines "$(_cfg_file global)")
 
   if [ "$raw" = true ]; then
     local section key plugin val row

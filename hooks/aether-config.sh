@@ -178,19 +178,31 @@ aether_cfg_resolve() {
 
 aether_cfg_get() { aether_cfg_resolve "$@"; printf '%s' "$AETHER_CFG_VALUE"; }
 
-# aether_cfg_lineno <file> <section> <key> — where a value came from, so
-# `aether config show` can point at the line the user needs to edit.
-aether_cfg_lineno() {
-  local file="$1" section="$2" key="$3"
+# aether_cfg_lines <file> — every "section|key|line" a file sets, in one pass.
+# The one parser that yields positions in a config file: the per-key lookup
+# below answers from it, and `aether config show` — which needs every key —
+# dumps it once per file instead of spawning per key. The gates never call
+# it: they read values, not positions.
+aether_cfg_lines() {
+  local file="$1"
   [ -f "$file" ] || return 0
-  awk -v sec="$section" -v k="$key" '
+  awk '
     { sub(/\r$/, "") }            # a CRLF file must not read as an empty one
     /^[[:space:]]*#/ { next }
     /^\[.*\]$/ { cur = substr($0, 2, length($0) - 2); next }
     {
       line = $0; sub(/^[[:space:]]+/, "", line)
-      if (index(line, k ":") == 1 && (cur == sec || (sec == "" && cur == ""))) { print NR; exit }
+      i = index(line, ":")
+      if (i > 1) print cur "|" substr(line, 1, i - 1) "|" NR
     }' "$file"
+}
+
+# aether_cfg_lineno <file> <section> <key> — where a value came from, so
+# `aether config show` can point at the line the user needs to edit.
+aether_cfg_lineno() {
+  local file="$1" section="$2" key="$3"
+  aether_cfg_lines "$file" | awk -F'|' -v sec="$section" -v k="$key" \
+    '$1 == sec && $2 == k { print $3; exit }'
 }
 
 # aether_cfg_keys <file> — every "section|key" a file actually sets. Used by

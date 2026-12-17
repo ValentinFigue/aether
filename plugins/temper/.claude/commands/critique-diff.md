@@ -246,6 +246,59 @@ Rate each finding: 🔴 blocker / 🟡 significant / 🟢 minor
 
 ---
 
+## Plan coverage (when a plan is tracked)
+
+Once something is implemented, the plan it was built from is checked against
+the diff — a slice silently dropped at planning time is otherwise invisible
+anywhere. Read the plan the gate already tracks; discover nothing new:
+
+```bash
+aether plan status
+aether plan path
+```
+
+No plan recorded → say so in one line and move on. This pass runs with every
+review that finds a plan — it is not one of the selectable critics, because
+"did the plan land?" does not depend on which critics ran.
+
+Walk the plan's `##` sections in order — the plan's own content, not the
+critique behind the `aether:critique` marker — and state one line per section,
+with evidence:
+
+- **landed** — naming the files or commits that prove it
+- **partially landed** — which part is missing
+- **not landed** — nothing in the diff implements it
+- **not assessable** — the diff cannot show it either way; say so rather than
+  guessing
+
+The section-to-diff mapping is judgment, and the evidence line is what keeps
+it honest: no evidence, no claim.
+
+Uncovered sections are findings, in the report table with Critic "Plan
+coverage":
+
+- 🟡 per section that is not landed, or only partially landed, naming the
+  section
+- 🔴 only when a section was silently dropped — the diff contradicts the
+  plan's premise, not merely leaves a piece for later
+
+Silence rule: a plan whose sections are all "not assessable" yields one line,
+not manufactured findings.
+
+**The closing state.** When every section is landed, say so, and append one
+line to the plan file — the file the gate already reads:
+
+```markdown
+<!-- aether:plan-state done date=<ISO 8601 UTC, e.g. 2026-12-20T10:00Z> -->
+```
+
+`aether plan status` renders the plan done from that line. A plan with
+uncovered sections gets no marker and stays open past its PR — visible, not
+lost. The marker is excised from the plan hash, so closing a plan does not
+reopen its critique.
+
+---
+
 ## Structured fix blocks (opt-in)
 
 A mechanical finding — a typo, a missing quote, a wrong flag, dead code with

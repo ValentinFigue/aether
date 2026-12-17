@@ -111,8 +111,8 @@ which installs into the same directory as this file, and duplicating them is how
 two drift apart.
 
 Read it and apply its **Critic 1 — Correctness**, **Critic 2 — Design**,
-**Critic 3 — Risk** and **Critic 4 — Coverage** sections to the PR diff, honouring
-`--only` / `--skip`:
+**Critic 3 — Risk**, **Critic 4 — Coverage** and **Plan coverage** sections to
+the PR diff, honouring `--only` / `--skip`:
 
 - `~/.claude/commands/critique-diff.md` (global install)
 - `.claude/commands/critique-diff.md` (local install)
@@ -128,6 +128,12 @@ full definitions were unavailable:
   loss, breaking changes to public contracts, missing observability on new failure paths.
 - **Coverage** — new code paths without tests, existing tests invalidated by the change,
   untested edge cases, changes that make code harder to test.
+
+For **Plan coverage** the evidence is the PR: its diff and its commits
+(`gh pr view <n> --json commits`). When every section of the tracked plan is
+landed, the review says so and appends the plan's closing marker exactly as
+`/critique-diff` does — `aether plan status` renders it done from that line. A
+plan with uncovered sections gets no marker and stays open past the PR.
 
 ## Step 5 — Critic 6 — Description accuracy
 

@@ -588,6 +588,13 @@ touched files. A block exists only when the edit needs no decision; judgment fin
 stay prose, and a 🔴 is never auto-applied: the gate owns blockers. The commit stays
 the user's either way.
 
+Both review commands also run a **plan-coverage pass** over the plan the gate already
+tracks (`aether plan status`): one evidence line per section — landed, partially
+landed, not landed, not assessable — a 🟡 per uncovered section, a 🔴 only for a
+section silently dropped, and, when every section is landed, the plan's closing
+marker, which `aether plan status` renders as done
+([Plans and their critiques](#plans-and-their-critiques)).
+
 `/interview-pr` is for the PRs those one-shot reviews fail on: too complex to follow,
 so the review collapses into "5K changes: LGTM". It walks the reviewer through the
 PR area by area — data model, data flows, component APIs, core logic — explains each

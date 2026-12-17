@@ -34,6 +34,12 @@ Minor: 1
 
 If blockers are found, temper gates the push until they're resolved.
 
+Every review also runs a plan-coverage pass when `aether plan status` shows a tracked
+plan: one evidence line per section — landed, partially landed, not landed, not
+assessable — a 🟡 per uncovered section, and, when every section is landed, the plan's
+closing marker, which `aether plan status` renders as done. A plan with uncovered
+sections stays open past its PR.
+
 ---
 
 ## The five critics

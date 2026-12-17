@@ -58,6 +58,11 @@ PATCH_PLAN='
   s/```bash\naether plan status\n```/```bash\naether plan status 2>\/dev\/null || true\n```/;
   s/`aether plan path`/`aether plan path 2>\/dev\/null || true`/;
 '
+# The plan-coverage pass in critique-diff discovers the plan with the same two
+# calls, in one fence; portable readers must degrade to "no plan recorded".
+PATCH_PLAN_COVERAGE='
+  s/```bash\naether plan status\naether plan path\n```/```bash\naether plan status 2>\/dev\/null || true\naether plan path 2>\/dev\/null || true\n```/;
+'
 
 # command_skill <name> <src> [patch...] — frontmatter + ported body.
 command_skill() {
@@ -339,7 +344,7 @@ command_skill draft-commit    plugins/cairn/.claude/commands/draft-commit.md
 command_skill draft-pr       plugins/cairn/.claude/commands/draft-pr.md
 command_skill draft-changelog plugins/cairn/.claude/commands/draft-changelog.md
 command_skill draft-summary  plugins/cairn/.claude/commands/draft-summary.md
-command_skill critique-diff  plugins/temper/.claude/commands/critique-diff.md "$PATCH_DIFF_RECORD"
+command_skill critique-diff  plugins/temper/.claude/commands/critique-diff.md "$PATCH_DIFF_RECORD" "$PATCH_PLAN_COVERAGE"
 command_skill critique-pr    plugins/temper/.claude/commands/critique-pr.md "$PATCH_PR"
 command_skill interview-pr   plugins/temper/.claude/commands/interview-pr.md
 command_skill address-pr     plugins/temper/.claude/commands/address-pr.md

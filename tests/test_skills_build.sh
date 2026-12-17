@@ -92,6 +92,12 @@ diff_skill=$(cat "$OUT/skills/critique-diff/SKILL.md")
 assert_contains "$diff_skill" \
   "aether review record --scope=staged 2>/dev/null || true" \
   "critique-diff records tolerate a missing aether CLI"
+assert_contains "$diff_skill" \
+  "aether plan status 2>/dev/null || true" \
+  "critique-diff plan discovery tolerates a missing aether CLI"
+assert_contains "$diff_skill" \
+  "aether-fix" \
+  "critique-diff keeps the structured fix-block format through the port"
 plan_skill=$(cat "$OUT/skills/critique-plan/SKILL.md")
 assert_contains "$plan_skill" \
   "aether plan status 2>/dev/null || true" \
@@ -106,6 +112,9 @@ pr_skill=$(cat "$OUT/skills/critique-pr/SKILL.md")
 assert_contains "$pr_skill" \
   "critique-diff/SKILL.md" \
   "critique-pr reads its critic definitions from the sibling skill"
+assert_contains "$pr_skill" \
+  "Plan coverage" \
+  "critique-pr keeps the plan-coverage pass through the port"
 
 # The fragment prose is pinned in the command file by test_install; the port
 # to the portable skill is perl patches, and nothing else would notice a patch

@@ -46,7 +46,7 @@ if ! command -v aether_cfg_get >/dev/null 2>&1; then
 fi
 
 # Namespaced: several plugin hooks are sourced into one shell under the suite,
-# so a bare _config_get would collide.
+# so a bare helper name would collide.
 # Assigns rather than prints, for the same reason _plugin_enabled does: the gate
 # reads four keys and runs on every Bash call.
 _temper_cfg() {

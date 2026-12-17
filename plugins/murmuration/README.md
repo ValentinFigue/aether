@@ -35,6 +35,7 @@ the denylist.
 Read `docs/swarm/SWARM.md` first.
 
 verify: <the command whose N consecutive green runs mean done>
+plan: <plan-file>#<section>  # the plan section this item implements; plan: none when it implements none
 budget_minutes: <n>          # optional, overrides config
 price: <n>                   # optional, overrides config
 cluster: <ledger cluster>    # optional, drives the PAUSE warning
@@ -44,6 +45,12 @@ mirror: <Linear URL>         # filled once the mirror issue exists
 
 <plan body: goal, context, acceptance, out of scope, source links>
 ```
+
+The `plan:` line anchors the item to the plan section it implements —
+`<path>#<section-anchor>`, the heading anchors the plan's own links use,
+written by intake only after the anchor resolves in the plan file (a heading
+renamed between plan and intake is a write-time reject). `plan: none` is
+allowed for an item no plan section covers; the close-out asks why it exists.
 
 The `verify:` line is copied mechanically from the plan slice the item
 implements — plan to queue without re-derivation, so the queue file is the

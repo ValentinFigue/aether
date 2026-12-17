@@ -110,6 +110,7 @@ Each survivor becomes a queue plan file at `.aether/swarm/queue/<slug>.md`:
 Read `docs/swarm/SWARM.md` first.
 
 verify: <the command whose N consecutive green runs mean done>
+plan: <plan-file>#<section-anchor> — the plan section this item implements; plan: none when it implements none
 budget_minutes: <n>
 price: <n>
 cluster: <the ledger cluster the item came from>
@@ -125,6 +126,14 @@ implements — plan to queue without re-derivation, so the queue file is the
 single record of the slice's proof. A slice with no nameable verify is either
 a `manual` trust item or an intake reject; the strictness and the trust
 classification meet at this field.
+
+The `plan:` line anchors the item to the plan section it implements —
+`<path>#<section-anchor>`, the heading anchors the plan's own links use, both
+fields written by the same intake pass. Verify the anchor resolves in the
+plan file before writing the queue file: a heading renamed between plan and
+intake is a write-time reject, not a close-out surprise. `plan: none` is
+allowed for an item no plan section covers — the close-out asks why it
+exists.
 
 The file must be self-sufficient — a coding agent with no chat context can
 run it. The slug order is the launch order (alphabetical) among items whose

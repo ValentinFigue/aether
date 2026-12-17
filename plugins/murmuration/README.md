@@ -39,10 +39,37 @@ budget_minutes: <n>          # optional, overrides config
 price: <n>                   # optional, overrides config
 cluster: <ledger cluster>    # optional, drives the PAUSE warning
 depends: <slug>[, <slug>]    # optional — the item is ready only when these are done
+trust: <full|manual>         # optional — per item, never per campaign; full when absent
 mirror: <Linear URL>         # filled once the mirror issue exists
 
 <plan body: goal, context, acceptance, out of scope, source links>
 ```
+
+## Trust modes
+
+Each item runs in one of two trust modes, read from its queue file's `trust:`
+header and classified per item at intake — there is no campaign-level default,
+and `full` is the mode when the line is absent.
+
+- **`full`** — unattended. The session's agent profile runs with
+  `permission = "always"` under the normal approval gate: nothing prompts, and
+  the tool-layer denylist is what the gate's per-call resolver enforces. For
+  mechanical items — a testable "done" and no risky surface.
+- **`manual`** — the session asks a human at the risky operations:
+  migrations, deletions, config/auth/secrets changes, anything whose
+  acceptance is ambiguous. It launches attached to the terminal (a launch
+  from a context with no TTY is refused, not left to park on timeout), its
+  budget clock suspends while an approval is pending, and a waiting item
+  frees its `max_parallel` slot while still holding its worktree.
+
+The no-bypass rule holds in both modes, and it is the wall: the profile
+denies `git push` and `gh pr` at the tool layer in both, and the launcher
+never runs a session with approvals fully bypassed — a bypass retires the
+per-call resolver that enforces the denylist, so neither mode may trade the
+wall for convenience. Pushes and PRs stay wrapper-owned in both modes. One
+sharp edge belongs to manual: answering "always allow" at one of its prompts
+degrades that item to full trust silently — manual guards the unexpected,
+not the approved, so answer "allow once" unless the item has earned more.
 
 Ready order is alphabetical among items whose `depends:` are all done —
 intake names items so the order it wants is the order the launcher sees, and

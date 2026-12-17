@@ -18,6 +18,16 @@ Parse the invocation arguments for the command: `intake`, `launch`,
 `status`, `digest`, or `close-out`. No arguments means report the flock first
 (run the launcher's status report locally) and ask which command to run.
 
+## When this campaign should exist
+
+A swarm campaign is for work that is big *and* decomposable: many items that
+are independent of each other, each with a testable "done" that a coding agent
+can prove on its own. A single coherent change, one deep reasoning thread, or
+work whose acceptance only a human can judge stays in-session — a swarm of one
+is an expensive way to write one PR. When in doubt, decompose first and see
+whether the pieces survive the swarmability check below; a list that does not
+survive it was never a campaign.
+
 The writer split — never cross it:
 
 | Artifact | Writer |
@@ -51,6 +61,30 @@ skill's deployment notes (or chat, highest wins). Defaults are the pilot's:
 
 ---
 
+## Trust modes
+
+Every queue item carries its own trust mode, classified at intake like
+`depends` and `cluster` — per item, never per campaign. There is no
+campaign-level default: each file states its mode, and `full` is the default
+when the line is absent.
+
+- `full` — the item runs unattended. The session's agent profile carries a
+  tool-layer denylist (`git push`, `gh pr`, and the blast-radius guards) and
+  never an approval bypass, because a bypass retires the resolver that
+  enforces the denylist. For mechanical items: a testable "done", no risky
+  surface.
+- `manual` — the session asks a human at the risky operations: migrations,
+  deletions, config/auth/secrets changes, anything whose acceptance is
+  ambiguous. The same denylist holds — manual adds a person at the terminal,
+  it does not remove the wall. A manual item needs an interactive terminal
+  for its whole run; its budget clock suspends while an approval is pending.
+
+The classification rule of thumb: if you can name the operation that would
+make you flinch to see a session do unattended, the item is `manual`; if the
+flinch list is empty, it is `full`.
+
+---
+
 ## intake — classify, decompose, draft
 
 Inputs: the campaign sources (channels, issues, logs — read them). Approval
@@ -63,6 +97,12 @@ file with another in-flight item, that need one deep reasoning thread, or
 that have no testable "done" — and list the rejects with one-line reasons.
 Never launch two items that touch the same file.
 
+Classify each survivor's trust mode (see "Trust modes") while decomposing:
+`manual` for anything whose risky operations a human should approve as they
+happen, `full` for the mechanical rest. The drafts shown for approval state
+each item's mode — the approval covers the classification too, and a mode
+changed in review is changed in the file, not in prose.
+
 Each survivor becomes a queue plan file at `.aether/swarm/queue/<slug>.md`:
 
 ```markdown
@@ -74,6 +114,7 @@ budget_minutes: <n>
 price: <n>
 cluster: <the ledger cluster the item came from>
 depends: <slugs this item builds on — it is not ready until they are done>
+trust: <full|manual — classified per item at intake; full when absent>
 mirror: <Linear issue URL, filled once approved>
 
 <plan body: goal, context, acceptance, out of scope, source links>
@@ -108,7 +149,11 @@ commands in anything you write outside this session — the deployed artifacts
 stay self-contained. Relaunching a quarantined item goes through the
 launcher's own retry path, never through hand-editing its state: the launcher
 archives the parking note, refuses when the branch holds unreviewed commits,
-and cleans up before relaunching.
+and cleans up before relaunching. A `manual` item runs attached to the
+terminal its launcher was invoked from — it blocks that terminal until it
+finishes, so launch manual items one terminal each, and remind the user that
+the launcher's own output names the two commands that suspend and resume a
+manual item's budget clock.
 
 ## status — the mirror loop
 

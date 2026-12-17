@@ -44,7 +44,7 @@ make_fixture
 make_fake_session
 queue_file "$FIXTURE" drafted "true" "cluster-d"
 GHDIR="$(mktemp -d)"; GHLOG="$GHDIR/gh.log"
-printf '#!/bin/bash\nprintf "%%s\\n" "$@" >> "%s"\n' "$GHLOG" > "$GHDIR/gh"
+printf '#!/bin/bash\nprintf "%%s\\n" "$@" >> "%s"\nprintf "https://github.com/swarm/test/pull/21\\n"\n' "$GHLOG" > "$GHDIR/gh"
 chmod +x "$GHDIR/gh"
 HP="$(mktemp -d)"
 (cd "$FIXTURE" && env HOME="$HP" PATH="$GHDIR:$MINPATH" FAKE_COMMIT=1 "$MURM" next --session-command="$FAKE") >/dev/null 2>&1
@@ -56,6 +56,8 @@ grep -qx -- "swarm/drafted" "$GHLOG" && pass "the PR targets the swarm branch" \
 head -1 "$FIXTURE/.aether/swarm/state/drafted" | grep -q '^done|' && [ "$(wc -l < "$FIXTURE/.aether/swarm/state/drafted" | tr -d ' ')" -eq 1 ] \
   && pass "an opened PR leaves no note on the done state" \
   || fail "an opened PR leaves no note on the done state" "$(cat "$FIXTURE/.aether/swarm/state/drafted")"
+assert_contains "$(cat "$FIXTURE/.aether/swarm/runs/drafted/pr" 2>/dev/null)" \
+  "pull/21" "the handoff records the PR URL for the trace"
 
 # Verify red on a clean exit → quarantined, worktree torn down.
 make_fixture

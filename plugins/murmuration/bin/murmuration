@@ -14,6 +14,8 @@
 #   murmuration wait <slug>       suspend a manual item's budget clock
 #   murmuration resume <slug>     run a waiting item's budget clock again
 #   murmuration prune [--dry-run]
+#   murmuration trace [<plan-file>]
+#                                render the plan → item → PR matrix; exit 1 on holes
 #
 # `status`, `prune`, `wait` and `resume` are local-only. `next` and `retry`
 # touch the network twice, both after the session ends cleanly: the push and
@@ -27,6 +29,11 @@
 # refused outright when there is no TTY to answer its prompts. A manual item
 # whose approval is pending flips to `waiting` (`wait`/`resume`): the budget
 # clock and the max_parallel slot pause, the worktree and session do not.
+#
+# `trace` renders the plan-to-PR matrix from the queue files' `plan:` anchors,
+# the state records and the PR record the exit contract writes at handoff —
+# read-only, local-only, and exit 1 while holes remain, so the close-out has
+# a gate it must answer.
 set -u
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -62,8 +69,8 @@ _sdir() { printf '%s/.aether/swarm/state' "$(_root)"; }
 _rdir() { printf '%s/.aether/swarm/runs' "$(_root)"; }
 
 # ── Queue plan files ─────────────────────────────────────────────────────────
-# One write-once .md per item: a header block (verify:, budget_minutes:,
-# price:, cluster:, mirror:, depends:) then the plan body. Written by the
+# One write-once .md per item: a header block (verify:, plan:, budget_minutes:,
+# price:, cluster:, depends:, trust:, mirror:) then the plan body. Written by the
 # supervisor; the plugin only ever reads them.
 
 _qheader() { # _qheader <slug> <key> — print the header value or nothing
@@ -639,8 +646,10 @@ _post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> 
   # The PR is a draft: a swarm item is never merge-ready before the human
   # gate. Title from PLAN.md's first heading, body from the session's
   # PR_BODY.md. A PR that cannot be opened is still a done item — the branch
-  # is pushed — but the note says what is missing.
-  local title body
+  # is pushed — but the note says what is missing. The URL gh prints is kept
+  # in the run dir: the PR record is the trace's third source, written by the
+  # same handoff that opens the PR, so the matrix needs nothing from GitHub.
+  local title body pr_url=""
   title="$(awk '/^# /{sub(/^# +/, ""); print; exit}' "$wt/PLAN.md")"
   [ -n "$title" ] || title="$branch"
   body="$wt/PR_BODY.md"
@@ -653,7 +662,8 @@ _post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> 
   # absent token stands down too.
   rm -f "$sdir/$slug.gen"
   if command -v gh >/dev/null 2>&1 \
-    && gh pr create --draft --title "$title" --body-file "$body" --head "$branch" >>"$rund/log.txt" 2>&1; then
+    && pr_url="$(gh pr create --draft --title "$title" --body-file "$body" --head "$branch" 2>>"$rund/log.txt")"; then
+    [ -n "$pr_url" ] && printf '%s\n' "$pr_url" > "$rund/pr"
     { printf 'done|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget"
       [ -n "$waits" ] && printf '%s\n' "$waits"
     } > "$sdir/$slug"
@@ -1148,6 +1158,230 @@ _cmd_prune() {
   [ "$dry" -eq 1 ] || git worktree prune 2>/dev/null || true
 }
 
+# ── trace ────────────────────────────────────────────────────────────────────
+# The plan-to-PR matrix, rendered — never stored. Three sources, each written
+# by someone else: the queue files' plan: anchors (the supervisor), the state
+# records (the exit contract), and the PR record the exit contract writes at
+# handoff. One line per plan section, then the holes; exit 0 when the trace
+# is complete, exit 1 with the hole list when it is not — the close-out
+# answers every hole with a v2 backlog entry or an explicit waiver, or the
+# campaign never closes. Read-only: git refs and files, never the network.
+
+_plan_sections() { # <plan-file> — one heading anchor per section, level 2
+                   # and deeper; the critique block is excluded — generated
+                   # output, not slices. GitHub's slug rule: lowercase, non-
+                   # word characters dropped, one hyphen per space, markup
+                   # stripped and content kept.
+  awk '
+    function slug(s) {
+      gsub(/`/, "", s)
+      gsub(/\([^)]*\)/, "", s)
+      gsub(/[[]/, "", s)
+      gsub(/[]]/, "", s)
+      s = tolower(s)
+      gsub(/[^[:alnum:]_ -]/, "", s)
+      gsub(/ /, "-", s)
+      return s
+    }
+    index($0, "<!-- aether:critique") == 1 { skip = 1; next }
+    skip && index($0, "<!-- /aether:critique -->") == 1 { skip = 0; next }
+    skip { next }
+    /^#/ {
+      t = $0; n = 0
+      while (substr(t, 1, 1) == "#") { n++; t = substr(t, 2) }
+      sub(/^ +/, "", t)
+      if (n >= 2 && n <= 6 && t != "") print slug(t)
+    }
+  ' "$1"
+}
+
+# Where a merged PR's commits live: origin's default when the checkout knows
+# it, else the first of origin/main, origin/master, main, master that exists.
+# Pull before tracing — a stale landing ref reads open, honestly.
+_trace_landing_ref() {
+  local r
+  r="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)" || r=""
+  if [ -z "$r" ]; then
+    for r in refs/remotes/origin/main refs/remotes/origin/master refs/heads/main refs/heads/master; do
+      git show-ref --verify --quiet "$r" 2>/dev/null && break
+      r=""
+    done
+  fi
+  [ -n "$r" ] && printf '%s' "$r"
+  return 0
+}
+
+# merged / open / unverified — answered from local refs, never the network.
+# A branch that no longer exists anywhere cannot be judged locally:
+# unverified, said as such, never a guess dressed as open.
+_trace_merge_state() { # <branch>
+  local branch="$1" ref
+  ref="$(_trace_landing_ref)"
+  [ -n "$ref" ] || { printf 'unverified'; return 0; }
+  git show-ref --verify --quiet "refs/heads/$branch" 2>/dev/null \
+    || git show-ref --verify --quiet "refs/remotes/origin/$branch" 2>/dev/null \
+    || { printf 'unverified'; return 0; }
+  git merge-base --is-ancestor "$branch" "$ref" 2>/dev/null && printf 'merged' || printf 'open'
+}
+
+_state_branch() { # <slug> — line 1's branch field, empty when no state file
+  local f="$(_sdir)/$1" line=""
+  [ -f "$f" ] || return 0
+  line="$(head -1 "$f")"
+  printf '%s' "${line#*|}" | cut -d'|' -f1
+}
+
+# The item's outcome, "outcome|hole" — the hole half empty when the item is
+# exactly where the campaign wants it. merged/open are landed-or-in-review,
+# running/waiting/queued are in flight; parked and missing are holes the
+# close-out must answer.
+_trace_outcome() { # <slug>
+  local slug="$1" state pr
+  state="$(_state_head "$slug")"
+  case "$state" in
+    running|waiting) printf '%s|' "$state"; return 0 ;;
+    quarantined)     printf 'parked|quarantined — parked, nothing landed'; return 0 ;;
+    "")              printf 'queued|'; return 0 ;;
+  esac
+  # done: what did the handoff leave behind?
+  pr=""
+  [ -f "$(_rdir)/$slug/pr" ] && pr="$(head -1 "$(_rdir)/$slug/pr")"
+  if [ -z "$pr" ]; then
+    printf 'missing|done, but no PR record — nothing landed'
+    return 0
+  fi
+  printf '%s|' "$(_trace_merge_state "$(_state_branch "$slug")")"
+}
+
+_trace_pr() { # <slug> — "PR #<n>" from the handoff record, or "(no PR)"
+  local pr=""
+  [ -f "$(_rdir)/$1/pr" ] && pr="$(head -1 "$(_rdir)/$1/pr")"
+  [ -n "$pr" ] && printf 'PR #%s' "${pr##*/}" || printf '(no PR)'
+}
+
+_cmd_trace() { # [<plan-file>] — the matrix plus the holes; 0 complete, 1 holes
+  local plan_arg="" a
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --help) _usage; return 0 ;;
+      -*) _die "unknown flag: $1 (see murmuration help)" ;;
+      *) [ -z "$plan_arg" ] || _die "usage: murmuration trace [<plan-file>]"
+         plan_arg="$1" ;;
+    esac
+    shift
+  done
+
+  local root qdir
+  root="$(_root)"; qdir="$(_qdir)"
+  if [ ! -d "$qdir" ]; then
+    printf 'trace: no queue directory yet — intake lands plan files in %s\n' "$qdir"
+    return 0
+  fi
+
+  # A plan file named explicitly is checked before anything else: a typo in
+  # the argument is an error even when the queue is empty. Item records are
+  # gathered once, one per queue file.
+  local -a planfiles=()
+  if [ -n "$plan_arg" ]; then
+    [ -f "$plan_arg" ] || _die "no such plan file: $plan_arg"
+    planfiles+=("$plan_arg")
+  fi
+  local -a slugs=() plans=() outcomes=() holes=()
+  local f s p o h i
+  for f in "$qdir"/*.md; do
+    [ -f "$f" ] || continue
+    s="$(basename "$f" .md)"
+    p="$(_qheader "$s" plan)"
+    [ -n "$p" ] || p=none
+    o="$(_trace_outcome "$s")"
+    h="${o#*|}"
+    slugs+=("$s"); plans+=("$p"); outcomes+=("${o%%|*}"); holes+=("$h")
+  done
+  if [ "${#slugs[@]}" -eq 0 ] && [ "${#planfiles[@]}" -eq 0 ]; then
+    printf 'trace: the queue is empty — nothing to trace\n'
+    return 0
+  fi
+
+  # Without an argument, every plan file an anchor references is traced.
+  if [ -z "$plan_arg" ]; then
+    for i in ${plans[@]+"${plans[@]}"}; do
+      case "$i" in none) continue ;; esac
+      case " ${planfiles[@]+"${planfiles[@]}"} " in *" ${i%%#*} "*) continue ;; esac
+      planfiles+=("${i%%#*}")
+    done
+  fi
+
+  # The matrix, per plan file — and its section-level hole classes: sections
+  # no item implements, and anchors that no longer resolve.
+  local hole_list="" pf rpf sec anchor found
+  for pf in ${planfiles[@]+"${planfiles[@]}"}; do
+    case "$pf" in /*) rpf="$pf" ;; *) rpf="$root/$pf" ;; esac
+    printf '%s\n' "$pf:"
+    if [ ! -f "$rpf" ]; then
+      hole_list="${hole_list}${pf} — plan file missing on disk
+"
+      continue
+    fi
+    while IFS= read -r sec; do
+      [ -n "$sec" ] || continue
+      found=0
+      if [ "${#slugs[@]}" -gt 0 ]; then
+        for i in "${!slugs[@]}"; do
+          [ "${plans[$i]%%#*}" = "$pf" ] || continue
+          [ "${plans[$i]#*#}" = "$sec" ] || continue
+          found=1
+          printf '  %s → %s → %s → %s\n' \
+            "$sec" "${slugs[$i]}" "$(_trace_pr "${slugs[$i]}")" "${outcomes[$i]}"
+        done
+      fi
+      [ "$found" = 0 ] && hole_list="${hole_list}section ${sec} of ${pf} — no item implements it
+"
+    done < <(_plan_sections "$rpf")
+    # Anchors pointing into this plan that no heading answers: a section
+    # renamed or moved after intake. Intake rejects them at write time, so a
+    # trace that finds one means the plan changed under the queue.
+    if [ "${#slugs[@]}" -gt 0 ]; then
+      for i in "${!slugs[@]}"; do
+        [ "${plans[$i]%%#*}" = "$pf" ] || continue
+        anchor="${plans[$i]#*#}"
+        if [ "$anchor" = "${plans[$i]}" ]; then
+          hole_list="${hole_list}item ${slugs[$i]} — plan anchor ${plans[$i]} has no #section
+"
+          continue
+        fi
+        if ! _plan_sections "$rpf" | grep -qx -- "$anchor"; then
+          hole_list="${hole_list}item ${slugs[$i]} — anchor ${plans[$i]} does not resolve (section moved or renamed)
+"
+        fi
+      done
+    fi
+  done
+
+  # Item-level holes, always over the whole queue — one queue is one
+  # campaign, and a parked item is the close-out's business whatever plan
+  # file its anchor names.
+  if [ "${#slugs[@]}" -gt 0 ]; then
+    for i in "${!slugs[@]}"; do
+      [ "${plans[$i]}" = none ] \
+        && hole_list="${hole_list}item ${slugs[$i]} — plan: none: no plan section claims it; the close-out asks why it exists
+"
+      [ -n "${holes[$i]}" ] \
+        && hole_list="${hole_list}item ${slugs[$i]} — ${holes[$i]}
+"
+    done
+  fi
+
+  if [ -z "$hole_list" ]; then
+    printf 'trace — complete: every plan section landed\n'
+    return 0
+  fi
+  printf 'holes:\n'
+  printf '%s' "$hole_list" | sed 's/^/  - /'
+  printf '%d hole(s) — the close-out answers each with a v2 backlog entry or an explicit waiver\n' \
+    "$(printf '%s' "$hole_list" | grep -c .)"
+  return 1
+}
+
 _usage() {
   cat <<'EOF'
 murmuration — the swarm wrapper: queue, sessions, status
@@ -1161,11 +1395,15 @@ Usage:
   murmuration wait <slug>                suspend a manual item's budget clock (an approval is pending)
   murmuration resume <slug>              run a waiting item's budget clock again
   murmuration prune [--dry-run]           remove worktrees of done items
+  murmuration trace [<plan-file>]          render the plan → item → PR matrix (exit 1 on holes)
   murmuration profile                    print both session policies (full and manual trust)
 
-status, prune, wait and resume are local-only; next and retry push and open a
-PR, and only after the session finished cleanly and its verify command
-passed. profile prints what next installs into ~/.vibe/agents/ on first use.
+status, prune, wait, resume and trace are local-only; next and retry push and
+open a PR, and only after the session finished cleanly and its verify command
+passed. trace renders the matrix from the queue files' plan: anchors, the
+state records and the PR record at handoff — read-only, exit 0 complete,
+exit 1 with the hole list. profile prints what next installs into
+~/.vibe/agents/ on first use.
 EOF
 }
 
@@ -1179,7 +1417,7 @@ main() {
   # The repo root is needed by everything that touches the flock; `profile`
   # and `help` are repo-independent and must print anywhere.
   case "${1:-status}" in
-    status|next|retry|prune|wait|resume)
+    status|next|retry|prune|wait|resume|trace)
       _ROOT_CACHE="$(git rev-parse --show-toplevel 2>/dev/null)" \
         || _die "not inside a git repository" ;;
   esac
@@ -1190,6 +1428,7 @@ main() {
     wait) shift; _cmd_wait "$@" ;;
     resume) shift; _cmd_resume "$@" ;;
     prune) shift; _cmd_prune "$@" ;;
+    trace) shift; _cmd_trace "$@" ;;
     profile) _cmd_profile ;;
     help|-h|--help) _usage ;;
     *) _usage; _die "unknown subcommand: $1" ;;

@@ -46,14 +46,19 @@ what needs a human:
    Recommend re-running intake on that cluster and launching nothing from it.
 2. **OVERDUE** — a session is past its budget; say what `ps -p <pid>` shows
    before touching it.
-3. **STALE** — the state says `running` but the session is gone (the wrapper
-   died). Ask whether to finish the item's bookkeeping by hand or clear its
-   state file to make it ready again; never relaunch over a stale state
-   unasked.
-4. **Quarantined items** — read their parking notes: what was tried, the best
+3. **STALE** — the state says `running` (or `waiting`) but the session is gone
+   (the wrapper died). Ask whether to finish the item's bookkeeping by hand
+   or clear its state file to make it ready again; never relaunch over a
+   stale state unasked.
+4. **waiting** — a manual item with an approval pending: its budget clock is
+   suspended and it does not count toward `max_parallel`, but its worktree
+   and session are held (the render names both). Ask whether the user wants
+   to answer the pending approval, and `murmuration resume <slug>` when they
+   have — a long-waiting item is a held worktree, not a parked file.
+5. **Quarantined items** — read their parking notes: what was tried, the best
    hypothesis. These are the supervisor's next decisions.
-5. **Done items with a worktree present** — suggest `murmuration prune` once
+6. **Done items with a worktree present** — suggest `murmuration prune` once
    their PRs are merged.
 
-Then the summary: if `ready` is high and `running` is below `max_parallel`,
-`/flock-next` has room to launch.
+Then the summary: if `ready` is high and `running` plus `waiting` is below
+`max_parallel`, `/flock-next` has room to launch.

@@ -55,12 +55,18 @@ PATH, say so and stop.
 murmuration next
 ```
 
-This returns once the session is running in the background. Report the slug,
-the branch and the worktree, and that `/flock-status` shows progress. The
-launcher installs the `swarm-worker` agent profile on first use and refuses to
-launch — leaving the item ready — if a different profile already exists at
-`~/.vibe/agents/swarm-worker.toml`: a user's edit wins, and the user decides
-which to keep.
+This returns once the session is running in the background — for a `full`
+item. Trust is per item (`trust: full|manual` in the queue file, `full` when
+absent): the launcher installs the matching agent profile on first use
+(`swarm-worker` for full, `swarm-gated` for manual) and refuses to launch —
+leaving the item ready — if a different profile already exists at
+`~/.vibe/agents/`: a user's edit wins, and the user decides which to keep.
+
+A `manual` item runs attached: `murmuration next` blocks, the session asks
+for approvals at its risky operations on that terminal, and the launch is
+refused when no TTY is present. Launch a manual item in a terminal the user
+can stay at, and relay the two clock commands the launcher prints — they
+suspend and resume the item's budget clock while an approval is pending.
 
 ## Step 3 — After the session ends
 

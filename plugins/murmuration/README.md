@@ -39,10 +39,37 @@ budget_minutes: <n>          # optional, overrides config
 price: <n>                   # optional, overrides config
 cluster: <ledger cluster>    # optional, drives the PAUSE warning
 depends: <slug>[, <slug>]    # optional — the item is ready only when these are done
+trust: <full|manual>         # optional — per item, never per campaign; full when absent
 mirror: <Linear URL>         # filled once the mirror issue exists
 
 <plan body: goal, context, acceptance, out of scope, source links>
 ```
+
+## Trust modes
+
+Each item runs in one of two trust modes, read from its queue file's `trust:`
+header and classified per item at intake — there is no campaign-level default,
+and `full` is the mode when the line is absent.
+
+- **`full`** — unattended. The session's agent profile runs with
+  `permission = "always"` under the normal approval gate: nothing prompts, and
+  the tool-layer denylist is what the gate's per-call resolver enforces. For
+  mechanical items — a testable "done" and no risky surface.
+- **`manual`** — the session asks a human at the risky operations:
+  migrations, deletions, config/auth/secrets changes, anything whose
+  acceptance is ambiguous. It launches attached to the terminal (a launch
+  from a context with no TTY is refused, not left to park on timeout), its
+  budget clock suspends while an approval is pending, and a waiting item
+  frees its `max_parallel` slot while still holding its worktree.
+
+The no-bypass rule holds in both modes, and it is the wall: the profile
+denies `git push` and `gh pr` at the tool layer in both, and the launcher
+never runs a session with approvals fully bypassed — a bypass retires the
+per-call resolver that enforces the denylist, so neither mode may trade the
+wall for convenience. Pushes and PRs stay wrapper-owned in both modes. One
+sharp edge belongs to manual: answering "always allow" at one of its prompts
+degrades that item to full trust silently — manual guards the unexpected,
+not the approved, so answer "allow once" unless the item has earned more.
 
 Ready order is alphabetical among items whose `depends:` are all done —
 intake names items so the order it wants is the order the launcher sees, and
@@ -60,10 +87,14 @@ graph.
 state|branch|worktree|pid|started_epoch|budget_minutes
 ```
 
-with state ∈ `running | quarantined | done`. The lines below are a free-form
-parking note, written when an item is quarantined: stop reason from the
-session's export, the cost, the session's own where-this-stands section, and
-the last lines of the session log.
+with state ∈ `running | waiting | quarantined | done`. `waiting` is a manual
+item with an approval pending — see "The waiting clock". The lines below are
+a free-form parking note, written when an item is quarantined: stop reason
+from the session's export, the cost, the session's own where-this-stands
+section, and the last lines of the session log. The item's wait interval
+records ride in the same file — `wait|<from>|<to>` epochs, one per wait —
+and are bookkeeping, not note text: the note render skips them, and an open
+wait (`wait|<from>`, no `to`) means the clock is suspended right now.
 
 Alongside the state file sits `<slug>.gen`, the generation token: minted at
 every launch, re-minted by `retry` before it cleans up, removed when the item
@@ -96,15 +127,37 @@ relaunches the item — refusing first if the branch has commits (work a human
 has not reviewed is not an item to rerun) or the worktree is still standing
 (the parking note says why it was kept).
 
-## The session policy — `swarm-worker`
+## The waiting clock
 
-`next` installs the swarm-worker profile into `~/.vibe/agents/
-swarm-worker.toml` on first use and **refuses to overwrite** one that is
-already there and differs — a user's edit wins. The profile is the session's
-entire policy: `permission = "always"` under the normal gate, so nothing
-prompts headless and the denylist stays enforced. It redeclares the machine's
-global refusals minus `git commit` — the session commits, but never pushes
-and never opens PRs. `murmuration profile` prints it; the CLI embeds it as
+A manual item's approvals happen at the terminal, so only the user knows
+when one is pending — the wrapper never guesses (V1 is explicit: no prompt
+auto-detection). `murmuration wait <slug>` flips a running manual item to
+`waiting` and stamps the transition; `murmuration resume <slug>` flips it
+back. The state file records the intervals (`wait|<from>|<to>`; an open
+wait closes at `resume` or at teardown, so a killed item never overstates
+its elapsed), and elapsed is `now − started − Σ intervals` everywhere it is
+computed: the status render, the OVERDUE line, and the budget watchdog —
+which skips a waiting item entirely.
+
+A waiting item frees its `max_parallel` slot — only `running` sessions
+count, and the launch refusal names that rule — but holds its worktree and
+session: resources do not pause, only the clock and the slot do.
+`murmuration status` renders waiting items with their waited total and
+held worktree, so the held work stays visible while it piles up; revisit a
+cap on waiting items if that ever bites.
+
+## The session policies — `swarm-worker`, `swarm-gated`
+
+`next` installs the profile matching the item's trust mode into
+`~/.vibe/agents/` on first use — `swarm-worker.toml` for `full`,
+`swarm-gated.toml` for `manual` — and **refuses to overwrite** a file that is
+already there and differs: a user's edit wins, under either name. The two
+profiles share one denylist — the wall — and differ in exactly one line:
+worker runs `permission = "always"`, so nothing prompts headless; gated runs
+`permission = "ask"`, so the session's risky Bash operations prompt the
+terminal it was launched from. Neither ever runs with a full approval
+bypass: a bypass retires the per-call resolver that enforces the denylist,
+in either mode. `murmuration profile` prints both; the CLI embeds them as
 its single source, because the install engine ships only declared assets.
 
 ## The launcher
@@ -118,6 +171,18 @@ vibe --workdir "<worktree>" --trust \
   --output-dir ".aether/swarm/runs/<slug>/" \
   --output streaming
 ```
+
+`--agent` is the profile the item's trust picks: `swarm-worker` for `full`,
+`swarm-gated` for `manual`. A `full` item launches headless in the
+background, as above. A `manual` item launches attached: `next` blocks, the
+session's prompts and output stream to the terminal that ran it, its
+approvals are answered live — and the launch is refused outright when there
+is no TTY (CI, an agent's tool call), because a prompt nobody can answer
+would park the item on its budget for nothing. The budget watchdog still
+covers an attached session; it signals the session's PID alone, since the
+attached session shares the launcher's process group and a group signal
+would take the launcher with it. The session log is the headless mode's
+capture — an attached session streams to the terminal instead.
 
 The wrapper pays the known one-time costs before the clock starts: the worktree
 (a sibling of the repo, `<repo>-<slug>`), the copied plan file as `PLAN.md`,
@@ -159,7 +224,7 @@ never probed: this contract is its guarantee.
 ```bash
 <session_command> --workdir <worktree> --trust \
   --prompt-file runs/<slug>/handoff.md \
-  --agent swarm-worker \
+  --agent <swarm-worker|swarm-gated — the item's trust picks> \
   --time-limit <budget_minutes × 60> \
   --max-price <price> \
   --output-dir runs/<slug>/ \
@@ -170,9 +235,10 @@ never probed: this contract is its guarantee.
   its own time or price limit; anything else — the item is quarantined with
   the status. Only after rc `0` is `export.json` read: an
   `{"outcome": "finished"}` that is absent or different quarantines the item.
-- **Streams**: stdout and stderr are captured to `runs/<slug>/log.txt`; the
-  parking note carries its last 10 lines, so end with the diagnosis, not the
-  noise.
+- **Streams**: headless (`trust: full`) stdout and stderr are captured to
+  `runs/<slug>/log.txt`; attached (`trust: manual`) they stream to the
+  launching terminal — the parking note's log tail belongs to the headless
+  shape. End with the diagnosis, not the noise, either way.
 - **Handoff files**: the environment carries a git exclude for `PLAN.md` and
   `PR_BODY.md` (`core.excludesFile` via `GIT_CONFIG_*`, passed to your
   process — adapters must hand the environment through). They never land on

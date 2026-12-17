@@ -221,6 +221,7 @@ make_fake_session() { # a stand-in for the headless binary → FAKE
   d="$(mktemp -d)" || exit 1
   cat > "$d/fake-session" <<'EOS'
 #!/bin/bash
+all_args="$*"
 wd="" od=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -230,6 +231,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 cd "$wd" || exit 9
+printf '%s\n' "$all_args" > "$od/args"
 echo "fake-session stdout line"
 if [ -n "${FAKE_CHILD:-}" ]; then ( sleep 60 ) & printf '%s\n' "$!" > "$od/child-pid"; fi
 [ -n "${FAKE_SLEEP:-}" ] && {
@@ -288,6 +290,20 @@ wait_state() { # <repo> <slug> <prefix> — poll until the state line starts wit
     sleep 0.1
   done
   return 1
+}
+
+queue_trust() { # <repo> <slug> <full|manual> — set the trust header on a queue file
+  printf 'trust: %s\n' "$3" >> "$1/.aether/swarm/queue/$2.md"
+}
+
+# pty_murm_next <home> [VAR=VAL ...] — `murmuration next` under a pty in
+# $FIXTURE, backgrounded: a manual launch is attached, so `next` blocks until
+# the session's exit contract is done, and the test polls the state meanwhile.
+# Sets PTY_PID; the caller reaps it with `wait "$PTY_PID"`.
+pty_murm_next() {
+  local hp="$1"; shift
+  ( cd "$FIXTURE" && exec python3 "$REPO/tests/pty_run.py" "HOME=$hp" "PATH=$MINPATH" "$@" -- "$MURM" next --session-command="$FAKE" ) &
+  PTY_PID=$!
 }
 
 # mk — the same throwaway directory as new_home, under the short name the

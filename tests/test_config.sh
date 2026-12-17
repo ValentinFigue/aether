@@ -117,6 +117,14 @@ assert_eq "true" "$( cd "$P" && env HOME="$H" bash "$CLI" config get whetstone.s
   "strict_verify set/get round-trips"
 ( cd "$P" && env HOME="$H" bash "$CLI" config unset whetstone.strict_verify ) >/dev/null 2>&1
 
+# The capture pair from tests/lib.sh: the byte-identity gate the config
+# refactor improvised by hand, now one call. Whatever touches the reader
+# next, this output must not drift by a byte.
+cd "$P"
+capture_out show_temper env HOME="$H" bash "$CLI" config show temper
+assert_same_out show_temper env HOME="$H" bash "$CLI" config show temper
+cd "$REPO"
+
 # ── every key is documented ──────────────────────────────────────────────────
 # A key with no doc and no used_by is a key nobody can discover: it appears in
 # `config show` as a bare name, and there is nothing to grep for.

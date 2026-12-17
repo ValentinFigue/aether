@@ -671,6 +671,7 @@ bash tests/run.sh config           # the config, trust and migration tests
 bash tests/run.sh hookcost         # interpreter count, bypass precision, the budget
 bash tests/run.sh rules            # what each gate's rule decides, case by case
 AETHER_TEST_JOBS=1 bash tests/run.sh   # serial: one file at a time, output streamed
+bash tests/run.sh --repeat 5       # everything five times — intermittent failures named at the end
 
 bash tests/acceptance.sh           # end to end against a throwaway HOME, ~4 min
 bash tests/acceptance.sh --full     # also build bonsai and handshake its MCP servers

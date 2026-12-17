@@ -3,22 +3,6 @@
 # per-plugin install and uninstall. Sourced by bin/aether at startup; never
 # executed directly.
 
-_config_get() {
-  local file="$1" key="$2"
-  [ -f "$file" ] && grep "^$key:" "$file" | sed "s/^$key: *//" | head -1 || true
-}
-
-_config_set() {
-  local file="$1" key="$2" value="$3"
-  if [ -f "$file" ] && grep -q "^$key:" "$file"; then
-    awk -v k="$key" -v v="$value" '$0 ~ "^"k":" {print k": "v; next} {print}' \
-      "$file" > "$file.tmp" && mv "$file.tmp" "$file"
-  else
-    mkdir -p "$(dirname "$file")"
-    printf '%s: %s\n' "$key" "$value" >> "$file"
-  fi
-}
-
 _hook_registered() {
   [ -f "$(_settings global)" ] && grep -q "enforce-suite" "$(_settings global)" 2>/dev/null
 }
@@ -193,7 +177,6 @@ _cfg_file()     { aether_cfg_file "$1"; }
 _rules_file()   { aether_rules_file "$1"; }
 _out_dir()      { printf '%s/out' "$(_root "$1")"; }
 _manifest_for() { printf '%s/manifest' "$(_root "$1")"; }
-_trust_file()   { printf '%s/trusted' "$(_root global)"; }
 
 # Claude Code's own directories, unchanged.
 _claude_dir()   { [ "$1" = global ] && printf '%s' "$HOME/.claude"        || printf '.claude'; }

@@ -121,7 +121,31 @@ number. Their individual histories are preserved under
   sections: `When to run /address-pr` under temper, and the CI-watch contract under
   cairn.
 
+- **CONTRIBUTING.md and SECURITY.md** — the human-facing contribution guide (setup, lifecycle, commit conventions) and the security policy (what aether touches on a machine, the trust model pointer to BYPASS.md, how to report a vulnerability), plus issue and PR templates under .github/.
+
+- **docs/ — the reference material the README used to carry** — cli-reference.md, workflow.md, strict-mode.md and monorepos.md moved verbatim out of the README, ROADMAP.md moved out the same way, and the repo's own [docs] check widened to cover every moved file.
+
+### Changed
+
+- **`bin/aether` split into sourced `lib/` modules** — the 3,894-line monolith is now a 212-line entry sourcing engine/json/config/doctor/check/reports/install/docs, resolved clone-first like aether-config.sh and installed under `$AETHER_HOME/lib`; a missing lib tree prints one line and exits 1, the suite uninstall removes the tree (per-plugin uninstall does not — removing one plugin must not brick the CLI), and the line-number parser is shared with the gates' reader (one parser, two callers).
+
+- **`aether murmuration <subcommand>` forwards to the plugin's own CLI** — a new `cli.native: true` manifest key lets plugins with standalone CLIs own their subcommands (next, retry, prune, profile, help); the shim plugins never forward, so no recursion, and `aether murmuration help` now prints murmuration's usage instead of aether's.
+
+- **`aether config show` 37.8s → ~1s (~26×)** — the schema is answered from one read per invocation instead of re-derived per displayed key; output byte-identical.
+
+- **README slimmed around the moved reference material** — 1,243 → 724 lines, stubs and links where sections left, and the suite's assertion and file counts no longer hardcoded.
+
+- **Test suite 18 → 27 files, wall 2:38 → ~1:03** — the large files split by theme so the parallel runner's floor drops, shared fixtures in tests/lib.sh, and tests/run.sh's repo-only-read claim now true.
+
+### Removed
+
+- **dead code left behind by the split** — `_config_get`/`_config_set` (never called; flagged when the modules moved), `_trust_file` (orphaned duplicate of the shared reader's `aether_trust_file`), and the entry's `PLUGINS` fallback (no consumer; the live list always came from `_plugins_available`).
+
 ### Fixed
+
+- **murmuration: the generation token is minted before the running state** — the wrapper wrote `state=running` first and the `.gen` token after, so a reader waiting on running could observe the item before the token existed; the loaded ubuntu CI crossed the window. Mint-first, the ordering retry already used.
+
+- **the suite's own race: test_install broke cairn's CLI in the shared clone** — the missing-asset fixture renamed `plugins/cairn/bin/cairn` away for a whole install, silently failing any parallel test installing in the window; the fixture now breaks the asset on a throwaway copy of the clone.
 
 - **`aether config set` refuses a key no plugin declares** — the warning said "it will be
   ignored" while the `✓` and the file said the opposite, and the key was indeed never read

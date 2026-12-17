@@ -15,7 +15,9 @@ bash tests/run.sh          # the unit suite, in parallel
 Plain bash and python3, no packages to install. `bash tests/run.sh <name>`
 runs one file (`bash tests/run.sh docs`), and
 `AETHER_TEST_JOBS=1 bash tests/run.sh` restores the serial run with output
-streamed as it goes. The acceptance layer —
+streamed as it goes. `bash tests/run.sh --repeat N` (1–10) hunts intermittents:
+the whole selection runs N times and any file that fails some runs but not
+others is named at the end. The acceptance layer —
 `bash tests/acceptance.sh` — exercises a real install against a throwaway
 HOME and never touches your real one.
 

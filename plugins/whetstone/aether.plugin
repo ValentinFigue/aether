@@ -53,3 +53,8 @@ config.skip.used_by: /critique-plan
 config.severity.default: red, yellow, green
 config.severity.doc: Which severities get reported
 config.severity.used_by: /critique-plan
+
+config.strict_verify.default: false
+config.strict_verify.type: bool
+config.strict_verify.doc: When true, critique-plan runs its testing critic and raises a blocker for every code-touching plan slice that does not name a runnable verify command — the production-repos setting
+config.strict_verify.used_by: /critique-plan

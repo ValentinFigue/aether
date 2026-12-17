@@ -9,7 +9,19 @@ number. Their individual histories are preserved under
 
 ## [Unreleased]
 
+## [2.0.0] — 2026-12-17
+
 ### Added
+
+- **swarm trust modes — `trust: full|manual` per queue item** — full (the default) is today's unattended launch behind the tool-layer denylist; manual launches the `swarm-gated` profile (bash asks, same denylist, worker TOML byte-identical) attached to the terminal, refused outright without a TTY. The budget clock suspends for manual items (`murmuration wait` / `murmuration resume`, `wait|from|to` intervals recorded atomically, an open interval closed at teardown), `max_parallel` counts running sessions only, and the handoff states the limit: manual guards the unexpected, not the approved.
+
+- **`strict_verify` (whetstone key, off by default)** — when on, the critique-plan testing critic raises 🔴 for any code-touching plan slice that does not name a runnable verify command, checks the named command against `[project]`'s declared ones, and says "nameable-but-unvalidated" when nothing is declared; the murmuration intake then copies the named verify into the queue file's `verify:` mechanically.
+
+- **`murmuration trace [<plan-file>]`** — the plan → item → PR matrix rendered read-only from the queue files' new `plan:` anchors, the state records, and the PR record the exit contract writes at handoff; every hole class is named (uncovered sections, never-landed items, `plan: none`, unresolvable anchors), exit 1 with the hole list, and the close-out answers each hole with a v2 backlog entry or an explicit waiver.
+
+- **`critique-diff --fix`** — mechanical findings gain a greppable `aether-fix` block (file, line, exact old, exact new); `--fix` applies the blocks unstaged, prints the applied diff, runs `aether check` over the touched files, and lists the not-applied with one-line reasons. A block never overrides a 🔴 gate — blockers are fixed by hand and the gate re-runs.
+
+- **the plan-coverage pass in critique-diff and critique-pr** — at review time the plan the gate already tracks is walked section by section, each stated with evidence (landed with the files and commits that prove it, partially, not landed, or not assessable); uncovered sections are 🟡 named, a silently dropped slice is 🔴. A plan with every section landed gains a closing marker and `aether plan status` renders it done; a plan with holes stays open past its PR.
 
 - **capture/assert helpers in tests/lib.sh** — the BEFORE/AFTER byte-identity pattern the lib refactor improvised by hand is now `capture_out <name> <command...>` plus `assert_same_out <name> <command...>`: stdout stored under a per-test throwaway dir, rerun, and `cmp`-ed, so every future refactor gets the gate for one call. `config show temper` is the worked example; the rest of the suite converts as tests touch them.
 

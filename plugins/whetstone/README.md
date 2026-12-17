@@ -186,6 +186,17 @@ aether config set whetstone.critics "impl, risk"
 aether config set whetstone.severity red global
 ```
 
+**`strict_verify`** (default `false`) is the production-repos setting for the
+cycle's left side. When true, `/critique-plan` runs its testing critic even
+when not named and demands that every code-touching slice of the plan name the
+runnable command that proves it — a prose-only strategy is a 🔴 naming the
+slice, and a named verify that matches none of the project's declared
+commands is a 🔴 naming the mismatch. When the project declares no commands,
+the command is accepted as nameable-but-unvalidated, and the critic says so
+rather than implying a check that did not run. With the key off — the default
+in every repo that has not opted in — `/critique-plan` behaves exactly as
+before.
+
 **Prose for the critics** goes in `.aether/rules.md`, under a `[critique-plan]` section.
 Global and project prose **concatenate** rather than override, so a repo adding one line
 does not lose your house style:

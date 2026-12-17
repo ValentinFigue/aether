@@ -334,6 +334,25 @@ queue_trust() { # <repo> <slug> <full|manual> — set the trust header on a queu
   printf 'trust: %s\n' "$3" >> "$1/.aether/swarm/queue/$2.md"
 }
 
+queue_plan() { # <repo> <slug> <plan-file>#<section-anchor> — the plan anchor
+  printf 'plan: %s\n' "$3" >> "$1/.aether/swarm/queue/$2.md"
+}
+
+pr_record() { # <repo> <slug> <pr-url> — the exit contract's handoff record
+  mkdir -p "$1/.aether/swarm/runs/$2"
+  printf '%s\n' "$3" > "$1/.aether/swarm/runs/$2/pr"
+}
+
+land_branch() { # <repo> <branch> — advance the default branch over the branch,
+                # as a merged PR leaves the checkout
+  local def
+  def="$(git -C "$1" symbolic-ref --short HEAD)"
+  git -C "$1" checkout -q -b "$2"
+  git -C "$1" commit -q --allow-empty -m "item work"
+  git -C "$1" checkout -q "$def"
+  git -C "$1" merge -q --ff-only "$2"
+}
+
 # pty_murm_next <home> [VAR=VAL ...] — `murmuration next` under a pty in
 # $FIXTURE, backgrounded: a manual launch is attached, so `next` blocks until
 # the session's exit contract is done, and the test polls the state meanwhile.

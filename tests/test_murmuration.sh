@@ -312,4 +312,161 @@ murm "$FIXTURE" next --slug=live-wt
 assert_exit 1 $? "a registered worktree refuses the launch"
 assert_contains "$OUT" "already exists and is registered" "the live worktree is named as registered"
 
+suite "murmuration — trace: the plan-to-PR matrix"
+
+# A complete campaign: every section implemented, every item done, PR opened
+# and merged. Trace derives the plan files from the anchors, renders one line
+# per section, and exits 0.
+make_fixture
+mkdir -p "$FIXTURE/.aether/plans"
+cat > "$FIXTURE/.aether/plans/campaign.md" <<'EOP'
+# Campaign
+
+## Alpha
+
+The alpha slice.
+
+## Beta
+
+The beta slice.
+EOP
+queue_file "$FIXTURE" alpha-item "true" "cluster-t"
+queue_plan "$FIXTURE" alpha-item ".aether/plans/campaign.md#alpha"
+queue_file "$FIXTURE" beta-item "true" "cluster-t"
+queue_plan "$FIXTURE" beta-item ".aether/plans/campaign.md#beta"
+land_branch "$FIXTURE" swarm/alpha-item
+land_branch "$FIXTURE" swarm/beta-item
+state_file "$FIXTURE" alpha-item "done|swarm/alpha-item|/gone|1|1|90"
+state_file "$FIXTURE" beta-item "done|swarm/beta-item|/gone|1|2|90"
+pr_record "$FIXTURE" alpha-item "https://github.com/o/r/pull/11"
+pr_record "$FIXTURE" beta-item "https://github.com/o/r/pull/12"
+murm "$FIXTURE" trace
+assert_exit 0 $? "a complete campaign exits 0"
+assert_contains "$OUT" ".aether/plans/campaign.md:" "the plan file is named"
+assert_contains "$OUT" "alpha → alpha-item → PR #11 → merged" "the matrix renders section, item, PR and outcome"
+assert_contains "$OUT" "beta → beta-item → PR #12 → merged" "every section of a complete matrix lands"
+
+# The same campaign with an explicit plan file: one argument, one matrix.
+murm "$FIXTURE" trace .aether/plans/campaign.md
+assert_exit 0 $? "an explicit plan file traces the same campaign"
+assert_contains "$OUT" "trace — complete" "the complete line names itself"
+
+# An open PR is in review, not a hole: the campaign is not done, but the
+# trace's business is landed-vs-missing, not review progress.
+make_fixture
+mkdir -p "$FIXTURE/.aether/plans"
+cat > "$FIXTURE/.aether/plans/solo.md" <<'EOP'
+# Solo
+
+## Only
+
+The only slice.
+EOP
+queue_file "$FIXTURE" solo-item "true" "cluster-t"
+queue_plan "$FIXTURE" solo-item ".aether/plans/solo.md#only"
+# An open PR is a branch with work the landing ref does not hold yet: the
+# branch must carry a commit, or a zero-commit branch is trivially merged.
+git -C "$FIXTURE" checkout -q -b swarm/solo-item
+git -C "$FIXTURE" commit -q --allow-empty -m "solo work"
+git -C "$FIXTURE" checkout -q -
+state_file "$FIXTURE" solo-item "done|swarm/solo-item|/gone|1|1|90"
+pr_record "$FIXTURE" solo-item "https://github.com/o/r/pull/7"
+murm "$FIXTURE" trace
+assert_exit 0 $? "an open PR is not a hole"
+assert_contains "$OUT" "only → solo-item → PR #7 → open" "an unmerged branch reads open"
+
+# Every hole class, one fixture: an uncovered section, a parked item, a done
+# item with no PR record, an unresolvable anchor, a plan: none item, and a
+# plan file gone from disk. Exit 1 with each named.
+make_fixture
+mkdir -p "$FIXTURE/.aether/plans"
+cat > "$FIXTURE/.aether/plans/holed.md" <<'EOP'
+# Holed
+
+## Covered
+
+Implemented and landed.
+
+## Uncovered
+
+Nobody implements this one.
+EOP
+queue_file "$FIXTURE" covered-item "true" "cluster-h"
+queue_plan "$FIXTURE" covered-item ".aether/plans/holed.md#covered"
+land_branch "$FIXTURE" swarm/covered-item
+state_file "$FIXTURE" covered-item "done|swarm/covered-item|/gone|1|1|90"
+pr_record "$FIXTURE" covered-item "https://github.com/o/r/pull/21"
+queue_file "$FIXTURE" parked-item "true" "cluster-h"
+queue_plan "$FIXTURE" parked-item ".aether/plans/holed.md#covered"
+state_file "$FIXTURE" parked-item "quarantined|swarm/parked-item|/gone|1|2|90" "session exited with status 2"
+queue_file "$FIXTURE" nopr-item "true" "cluster-h"
+queue_plan "$FIXTURE" nopr-item ".aether/plans/holed.md#covered"
+state_file "$FIXTURE" nopr-item "done|swarm/nopr-item|/gone|1|3|90"
+queue_file "$FIXTURE" ghost-item "true" "cluster-h"
+queue_plan "$FIXTURE" ghost-item ".aether/plans/holed.md#renamed-away"
+state_file "$FIXTURE" ghost-item "done|swarm/ghost-item|/gone|1|4|90"
+pr_record "$FIXTURE" ghost-item "https://github.com/o/r/pull/22"
+queue_file "$FIXTURE" loose-item "true" "cluster-h"
+queue_plan "$FIXTURE" loose-item none
+state_file "$FIXTURE" loose-item "done|swarm/loose-item|/gone|1|5|90"
+pr_record "$FIXTURE" loose-item "https://github.com/o/r/pull/23"
+queue_file "$FIXTURE" goneplan-item "true" "cluster-h"
+queue_plan "$FIXTURE" goneplan-item ".aether/plans/gone.md#somewhere"
+state_file "$FIXTURE" goneplan-item "done|swarm/goneplan-item|/gone|1|6|90"
+pr_record "$FIXTURE" goneplan-item "https://github.com/o/r/pull/24"
+queue_file "$FIXTURE" bare-item "true" "cluster-h"
+queue_plan "$FIXTURE" bare-item ".aether/plans/holed.md"
+state_file "$FIXTURE" bare-item "done|swarm/bare-item|/gone|1|7|90"
+pr_record "$FIXTURE" bare-item "https://github.com/o/r/pull/25"
+murm "$FIXTURE" trace
+assert_exit 1 $? "holes exit 1"
+assert_contains "$OUT" "covered-item → PR #21 → merged" "the landed item still renders in the matrix"
+assert_contains "$OUT" "section uncovered of .aether/plans/holed.md — no item implements it" "an uncovered section is a hole"
+assert_contains "$OUT" "item parked-item — quarantined — parked, nothing landed" "a parked item is a hole"
+assert_contains "$OUT" "item nopr-item — done, but no PR record — nothing landed" "a done item with no PR is a hole"
+assert_contains "$OUT" "item ghost-item — anchor .aether/plans/holed.md#renamed-away does not resolve (section moved or renamed)" "an unresolvable anchor is its own hole class"
+assert_contains "$OUT" "item loose-item — plan: none: no plan section claims it; the close-out asks why it exists" "a plan: none item is flagged"
+assert_contains "$OUT" ".aether/plans/gone.md — plan file missing on disk" "a missing plan file is a hole"
+assert_contains "$OUT" "item bare-item — plan anchor .aether/plans/holed.md has no #section" "a bare plan path is flagged, not silent"
+
+# In-flight items are not holes: a campaign with a queued, a running and a
+# waiting item traces complete on its landed sections.
+make_fixture
+mkdir -p "$FIXTURE/.aether/plans"
+cat > "$FIXTURE/.aether/plans/flight.md" <<'EOP'
+# Flight
+
+## Live
+
+In flight.
+EOP
+queue_file "$FIXTURE" live-item "true" "cluster-t"
+queue_plan "$FIXTURE" live-item ".aether/plans/flight.md#live"
+state_file "$FIXTURE" live-item "running|swarm/live-item|/gone|999999|1|90"
+queue_file "$FIXTURE" waiting-item "true" "cluster-t"
+queue_plan "$FIXTURE" waiting-item ".aether/plans/flight.md#live"
+state_file "$FIXTURE" waiting-item "waiting|swarm/waiting-item|/gone|999999|2|90"
+queue_file "$FIXTURE" queued-item "true" "cluster-t"
+queue_plan "$FIXTURE" queued-item ".aether/plans/flight.md#live"
+murm "$FIXTURE" trace
+assert_exit 0 $? "running, waiting and queued items are not holes"
+assert_contains "$OUT" "live → live-item → (no PR) → running" "a running item renders its state"
+
+# The trace touches nothing: the state records, queue files and plan anchors
+# it read are byte-identical after the run.
+before="$(cd "$FIXTURE" && find .aether/swarm -type f | sort | xargs md5)"
+murm "$FIXTURE" trace >/dev/null 2>&1
+after="$(cd "$FIXTURE" && find .aether/swarm -type f | sort | xargs md5)"
+assert_eq "$before" "$after" "trace is read-only"
+
+# An empty queue and a missing plan argument are the two quiet edges.
+make_fixture
+mkdir -p "$FIXTURE/.aether/swarm/queue"
+murm "$FIXTURE" trace
+assert_exit 0 $? "an empty queue traces nothing, exits 0"
+assert_contains "$OUT" "nothing to trace" "the empty queue says so"
+murm "$FIXTURE" trace .aether/plans/nonexistent.md
+assert_exit 1 $? "a missing plan file argument is an error"
+assert_contains "$OUT" "no such plan file" "the error names the plan file"
+
 summary

@@ -103,6 +103,20 @@ case "$out" in
   *) pass "--values drops the prose" ;;
 esac
 
+# ── strict_verify — the whetstone key ────────────────────────────────────────
+# The key is declared in the manifest like every other, so it must be
+# discoverable the same way: listed with its default and doc, and settable
+# without a doctor complaint.
+suite "strict_verify — the plan-time verify key"
+out=$( cd "$P" && env HOME="$H" bash "$CLI" config show whetstone 2>&1 )
+assert_contains "$out" "strict_verify" "show lists strict_verify"
+assert_contains "$out" "false"          "…with the false default"
+assert_contains "$out" "production-repos" "…and its doc line"
+( cd "$P" && env HOME="$H" bash "$CLI" config set whetstone.strict_verify true ) >/dev/null 2>&1
+assert_eq "true" "$( cd "$P" && env HOME="$H" bash "$CLI" config get whetstone.strict_verify 2>&1 )" \
+  "strict_verify set/get round-trips"
+( cd "$P" && env HOME="$H" bash "$CLI" config unset whetstone.strict_verify ) >/dev/null 2>&1
+
 # The capture pair from tests/lib.sh: the byte-identity gate the config
 # refactor improvised by hand, now one call. Whatever touches the reader
 # next, this output must not drift by a byte.

@@ -35,6 +35,7 @@ the denylist.
 Read `docs/swarm/SWARM.md` first.
 
 verify: <the command whose N consecutive green runs mean done>
+plan: <plan-file>#<section>  # the plan section this item implements; plan: none when it implements none
 budget_minutes: <n>          # optional, overrides config
 price: <n>                   # optional, overrides config
 cluster: <ledger cluster>    # optional, drives the PAUSE warning
@@ -44,6 +45,18 @@ mirror: <Linear URL>         # filled once the mirror issue exists
 
 <plan body: goal, context, acceptance, out of scope, source links>
 ```
+
+The `plan:` line anchors the item to the plan section it implements —
+`<path>#<section-anchor>`, the heading anchors the plan's own links use,
+written by intake only after the anchor resolves in the plan file (a heading
+renamed between plan and intake is a write-time reject). `plan: none` is
+allowed for an item no plan section covers; the close-out asks why it exists.
+
+The `verify:` line is copied mechanically from the plan slice the item
+implements — plan to queue without re-derivation, so the queue file is the
+single record of the slice's proof. A slice with no nameable verify is either
+a `manual` trust item or an intake reject; the strictness and the trust
+classification meet at this field.
 
 ## Trust modes
 
@@ -111,7 +124,8 @@ wrapper subshell owns everything after the session exits:
 
 - **exit 0 + verify green** → assert the branch is `<prefix><slug>`, push it,
   open a **draft** PR from the session's `PR_BODY.md` (a swarm item is never
-  merge-ready before the human gate), mark the item `done`.
+  merge-ready before the human gate), record the PR's URL in
+  `runs/<slug>/pr`, mark the item `done`.
 - **exit 0 + verify red, or the session stopped early (time or price limit,
   exit 3)** → write the parking note, mark the item `quarantined`, terminate the
   session's whole process group (children that outlived their leader hold
@@ -145,6 +159,35 @@ session: resources do not pause, only the clock and the slot do.
 `murmuration status` renders waiting items with their waited total and
 held worktree, so the held work stays visible while it piles up; revisit a
 cap on waiting items if that ever bites.
+
+## trace — the plan-to-PR matrix
+
+`murmuration trace [<plan-file>]` renders the matrix from what the campaign
+already wrote — the queue files' `plan:` anchors, the state records, and the
+PR record the exit contract leaves at handoff — and stores nothing. One line
+per plan section, `section → item → PR → merged|open|parked|missing`, then
+the holes:
+
+- a plan section no item implements
+- an item that never landed — parked, or done with no PR record
+- an item whose PR no plan section claims (`plan: none`)
+- an anchor that no longer resolves — the section moved or was renamed, its
+  own hole class
+- a plan file an anchor references that is missing from disk
+
+With no argument, every plan file the queue's anchors reference is traced;
+with one, that plan alone. Item-level holes are always the whole queue's —
+one queue is one campaign. In-flight items (running, waiting, queued) and
+open PRs are not holes: the matrix's business is landed versus missing, not
+review progress. Merged means the item's branch is on the landing ref —
+origin's default branch when the checkout knows one, else the local default —
+so pull before tracing; a branch that no longer exists reads
+`open (unverified)`, said as such rather than guessed.
+
+Exit 0: the trace is complete. Exit 1: the hole list — the close-out answers
+every hole with a named v2 backlog entry or an explicit waiver written in the
+digest, or the campaign never closes. Read-only and local-only, like
+`status`: no fetch, no network, nothing written.
 
 ## The session policies — `swarm-worker`, `swarm-gated`
 
@@ -286,7 +329,9 @@ The `swarm-shepherd` skill (this plugin's `skills/` tree) is the supervisor:
 `intake` — classify, decompose, draft queue files and mirror issues;
 `launch` — hand the next items to the local swarm launcher; `status` — mirror
 local truth to Linear; `digest` — the daily report and Notion summary;
-`close-out` — the campaign retro. It is agent-neutral: the deployed text
+`close-out` — the campaign retro, gated on the trace: every hole the
+plan-to-PR matrix leaves is a named v2 backlog entry or an explicit waiver in
+the digest, or the campaign stays open. It is agent-neutral: the deployed text
 never names this plugin, so it reads the same wherever the connectors exist.
 
 ## Out of scope (v1)

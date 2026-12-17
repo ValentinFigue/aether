@@ -42,6 +42,11 @@ If an unrecognised flag is passed, print a warning and fall back to defaults.
 **Step 3 — Check enabled state:**
 If `enabled: false` is set in the resolved config, print "whetstone is disabled for this project. Run `whetstone enable` to re-enable." and stop immediately.
 
+**Strict verify:** if the resolved config has `strict_verify: true`, add the
+testing critic to the selected set even when it was not named — the strict
+verify rule lives in that critic (see Critic 4). With the key off, critic
+selection is exactly as above.
+
 ---
 
 ## Context gathering
@@ -134,7 +139,7 @@ Rate each finding: 🔴 blocker / 🟡 significant / 🟢 minor
 
 ---
 
-## Critic 4 — Testing (run if: `testing` in arguments)
+## Critic 4 — Testing (run if: `testing` in arguments, or `strict_verify: true`)
 
 You are a QA engineer and testing advocate.
 
@@ -146,6 +151,26 @@ Critique the plan for:
 - Tests that would pass locally but fail in CI or production environments
 
 Rate each finding: 🔴 blocker / 🟡 significant / 🟢 minor
+
+**Strict verify rule** — only when `strict_verify: true` in the resolved
+config; with it off, the critic runs exactly as above and nothing here applies.
+
+Walk the plan slice by slice. Every slice that touches code must name the
+runnable command that proves it done — a concrete command, not a promise
+("tests will be written" does not count). Raise 🔴 for each code-touching slice
+without one, naming the slice.
+
+Check each named verify against the project's declared commands:
+
+```bash
+aether config show project --raw 2>/dev/null || true
+```
+
+A verify that matches none of them is a 🔴 with the mismatch named — it is a
+command `aether check` cannot run. When the project declares no commands,
+accept the command as nameable-but-unvalidated and say exactly that in the
+finding: the name is the deliverable, and implying a check that did not run
+would be a lie.
 
 ---
 

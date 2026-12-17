@@ -431,6 +431,24 @@ $ aether plan status
   ! the plan changed after its last critique   fix: /critique-plan
 ```
 
+The plan's **closing state** lives in the same file. A review whose plan-coverage pass
+walked every section and found each landed appends one more line — behind a marker the
+hash above excises, so closing a plan does not reopen its critique:
+
+```markdown
+<!-- aether:plan-state done date=2026-12-20T10:00Z -->
+```
+
+```
+$ aether plan status
+  plan:   .aether/plans/rate-limiting.md
+  ✓ critiqued, and current
+  ✓ done — every section landed (2026-12-20T10:00Z)
+```
+
+A plan with uncovered sections gets no marker and stays open past its PR — visible,
+not lost.
+
 whetstone nudges when you present the plan, on the first source write, and at
 `git commit` — once per uncritiqued plan, not once per project. Leaving plan mode is
 the one place it is structurally incapable of interfering: that branch prints and
@@ -537,6 +555,7 @@ imports that a text replace silently misses. Always dry-run a mutating tool firs
 /critique-diff --target=src/auth.py # one file
 /critique-diff --only=correctness,risk
 /critique-diff --severity=red,yellow
+/critique-diff --fix                # apply the mechanical findings, unstaged
 
 /critique-pr                        # the PR for the current branch
 /critique-pr --pr=42
@@ -561,6 +580,20 @@ asking whether any sentence describing a behaviour this diff changes is still tr
 `/critique-pr` adds a sixth that only makes sense for a PR: whether the description
 still matches the code. An *omitted* change is weighted above an inaccurate one — a reviewer who
 trusts the description will not go looking for what it does not name.
+
+`/critique-diff --fix` applies the mechanical half of the report — findings that carry
+a structured block naming the file, line, exact current text and exact replacement —
+to the working tree unstaged, prints the applied diff and runs `aether check` over the
+touched files. A block exists only when the edit needs no decision; judgment findings
+stay prose, and a 🔴 is never auto-applied: the gate owns blockers. The commit stays
+the user's either way.
+
+Both review commands also run a **plan-coverage pass** over the plan the gate already
+tracks (`aether plan status`): one evidence line per section — landed, partially
+landed, not landed, not assessable — a 🟡 per uncovered section, a 🔴 only for a
+section silently dropped, and, when every section is landed, the plan's closing
+marker, which `aether plan status` renders as done
+([Plans and their critiques](#plans-and-their-critiques)).
 
 `/interview-pr` is for the PRs those one-shot reviews fail on: too complex to follow,
 so the review collapses into "5K changes: LGTM". It walks the reviewer through the

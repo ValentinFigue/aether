@@ -34,6 +34,12 @@ Minor: 1
 
 If blockers are found, temper gates the push until they're resolved.
 
+Every review also runs a plan-coverage pass when `aether plan status` shows a tracked
+plan: one evidence line per section — landed, partially landed, not landed, not
+assessable — a 🟡 per uncovered section, and, when every section is landed, the plan's
+closing marker, which `aether plan status` renders as done. A plan with uncovered
+sections stays open past its PR.
+
 ---
 
 ## The five critics
@@ -104,7 +110,17 @@ No Python, npm, or build step required. Just bash and Claude Code.
 /critique-diff --skip=docs         Everything except it
 /critique-diff --severity=red      Report only blockers
 /critique-diff --target=src/auth.py  Scope to one file
+/critique-diff --fix               Apply the mechanical findings, unstaged
 ```
+
+`--fix` applies only what the report's structured blocks name — a fenced
+`aether-fix` block carrying the file, line, exact current text and exact
+replacement for a finding whose edit needs no decision. A critic emits a block
+only when both strings can be named exactly; everything else stays prose. The
+blocks land in the working tree unstaged, the applied diff is printed, and
+`aether check` runs over the touched files — the commit stays the user's. A 🔴
+finding is never auto-applied: the gate owns blockers, and re-runs once they
+are fixed by hand.
 
 ---
 

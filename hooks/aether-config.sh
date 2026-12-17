@@ -362,6 +362,13 @@ aether_trust_entries() {
 AETHER_PLAN_MARKER='<!-- aether:critique'
 AETHER_PLAN_MARKER_END='<!-- /aether:critique -->'
 
+# The plan's closing state, written by a review whose plan-coverage pass found
+# every section landed (the temper skills). One line, excised from the hash
+# below for the same reason the critique block is: it is a note about the plan,
+# not plan content, and writing it must not read as an edit that reopens the
+# critique.
+AETHER_PLAN_STATE_MARKER='<!-- aether:plan-state'
+
 # Project-relative, unconditionally — NOT via aether_out_dir, which falls back to
 # ~/.aether/out for a project with no .aether/. That fallback is right for generated
 # reports and wrong here: it would make one project's plan pointer global and let the
@@ -414,9 +421,11 @@ aether_plan_hash() {
   # position — so without this, correctly critiquing a plan made it read as stale.
   # Whitespace at the end of a file is not something a reader would call a change,
   # and fragility of exactly this kind is what the hash replaces.
-  awk -v m="$AETHER_PLAN_MARKER" -v e="$AETHER_PLAN_MARKER_END" '
+  awk -v m="$AETHER_PLAN_MARKER" -v e="$AETHER_PLAN_MARKER_END" \
+      -v s="$AETHER_PLAN_STATE_MARKER" '
     index($0, m) == 1 { skip = 1; next }
     skip && index($0, e) == 1 { skip = 0; next }
+    index($0, s) == 1 { next }
     !skip { l[++n] = $0 }
     END { while (n > 0 && l[n] ~ /^[[:space:]]*$/) n--
           for (i = 1; i <= n; i++) print l[i] }' "$1" | aether_sha
@@ -433,6 +442,14 @@ aether_plan_state() {
   # No SHA-256 on this machine: nothing can be verified, so nothing is trusted.
   [ -n "$computed" ] || { printf 'uncritiqued'; return 0; }
   [ "$recorded" = "$computed" ] && printf 'critiqued' || printf 'stale'
+}
+
+# The date a review closed the plan on, empty while the plan is open. A marker
+# that does not parse reads as open — a closing state that cannot be named was
+# not earned.
+aether_plan_done() {
+  [ -f "${1:-}" ] || return 0
+  sed -n 's/^<!-- aether:plan-state done date=\([^ ]*\).*/\1/p' "$1" 2>/dev/null | head -1
 }
 
 

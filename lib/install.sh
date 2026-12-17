@@ -142,6 +142,20 @@ cmd_update() {
   [ "$claude_md" = "true" ] && claude_md="--claude-md" || claude_md=""
   bonsai_arg=""; [ "$(_manifest_get "bonsai")" = "false" ] && bonsai_arg="--no-bonsai"
 
+  # install.sh refuses to guess an agent, and it is right — update has to know
+  # what this install installed. The manifest records it since the fix; a
+  # manifest without the line predates it, and the honest move is the same one
+  # the missing-repo= path makes: one manual re-install records it.
+  agents=$(_manifest_get "agents") || agents=""
+  if [ -z "$agents" ]; then
+    printf 'The install manifest does not record which agents it installed — it predates this fix.\n'
+    printf '  Re-run install.sh from your clone once with your agents to record them,\n'
+    printf '  and aether update will replay them from then on.\n'
+    return 1
+  fi
+  agents_arg=""
+  for _a in $agents; do agents_arg="$agents_arg --$_a"; done
+
   printf 'Updating aether from %s\n\n' "$repo"
   if ! git -C "$repo" pull --ff-only; then
     printf '\n  git pull failed. Resolve it in %s, then re-run aether update.\n' "$repo"
@@ -149,7 +163,7 @@ cmd_update() {
   fi
 
   printf '\nRe-running the installer...\n\n'
-  bash "$repo/install.sh" $scope_arg $claude_md $bonsai_arg
+  bash "$repo/install.sh" $agents_arg $scope_arg $claude_md $bonsai_arg
 }
 
 cmd_version() {
@@ -862,6 +876,7 @@ hook=$hookdir/enforce-suite.sh
 gates=$gates
 repo=$repo
 claude_md=$WITH_CLAUDE_MD
+agents=${AETHER_INSTALL_AGENTS:-claude}
 plugins=$(echo $installed)
 commands=$(echo $shipped)
 MEOF

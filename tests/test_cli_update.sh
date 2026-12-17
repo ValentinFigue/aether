@@ -51,6 +51,48 @@ assert_eq "$before" "$after" "updating a local install writes nothing to the glo
 cd "$REPO" || exit 1
 rm -rf "$PROJ_U"
 
+# ── update replays the recorded agents ───────────────────────────────────────
+# install.sh refuses to guess an agent, and update used to re-run it with none
+# named — every `aether update` died at that refusal. The manifest records the
+# agent set since the fix; a manifest without the line says so instead of
+# running an install with no agents.
+suite "update replays the recorded agents"
+HA=$(new_home); mkdir -p "$HA/.aether"
+FK=$(mktemp -d); FKO=$(mktemp -d); FKARG="$FK/args.txt"
+git -C "$FKO" init -q --bare
+git -C "$FK" init -q .
+git -C "$FK" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+git -C "$FK" remote add origin "$FKO"
+git -C "$FK" push -q -u origin HEAD >/dev/null 2>&1
+printf '#!/bin/bash\nprintf "%%s\\n" "$@" > "%s"\n' "$FKARG" > "$FK/install.sh"
+chmod +x "$FK/install.sh"
+
+printf 'version=2.0.0\nscope=global\nrepo=%s\nclaude_md=false\nagents=claude vibe codex\n' "$FK" > "$HA/.aether/manifest"
+out=$(env HOME="$HA" bash "$CLI" update 2>&1); e=$?
+assert_exit 0 "$e" "update succeeds with a recorded agent set"
+grep -q -- --claude "$FKARG" && pass "update replays --claude" || fail "update replays --claude"
+grep -q -- --vibe   "$FKARG" && pass "update replays --vibe"   || fail "update replays --vibe"
+grep -q -- --codex  "$FKARG" && pass "update replays --codex"  || fail "update replays --codex"
+grep -q -- --global "$FKARG" && pass "update replays the recorded scope" || fail "update replays the recorded scope"
+
+rm -f "$FKARG"
+printf 'version=2.0.0\nscope=global\nrepo=%s\nclaude_md=false\n' "$FK" > "$HA/.aether/manifest"
+out=$(env HOME="$HA" bash "$CLI" update 2>&1); e=$?
+assert_exit 1 "$e" "update refuses when no agent set is recorded"
+assert_contains "$out" "predates" "update explains the pre-fix manifest"
+[ ! -f "$FKARG" ] && pass "a refused update runs no installer" || fail "a refused update runs no installer"
+rm -rf "$FK" "$FKO"
+
+# install.sh records the agent set it was handed, so the next update can
+# replay it — the engine never sees the flags, they travel by environment.
+HB=$(new_home); PB=$(mktemp -d)
+cd "$PB" || exit 1
+env HOME="$HB" bash "$REPO/install.sh" --claude --no-bonsai >/dev/null 2>&1
+grep -q "^agents=claude$" .aether/manifest \
+  && pass "install records agents=claude" || fail "install records agents=claude"
+cd "$REPO" || exit 1
+rm -rf "$PB"
+
 # ── uninstall ────────────────────────────────────────────────────────────────
 suite "uninstall"
 H3=$(new_home)

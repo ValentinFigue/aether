@@ -82,6 +82,14 @@ if [ "${#SKILL_AGENTS[@]}" -gt 0 ]; then
 fi
 
 if [ "$CLAUDE" -eq 1 ]; then
+  # The engine never sees the agent flags — it receives them once removed.
+  # `aether update` replays this install, so the agent set travels along and
+  # is recorded in the manifest; without it update could only re-run an
+  # install with no agents named, which this script refuses on purpose.
+  AGENTS=()
+  [ "$CLAUDE" -eq 1 ] && AGENTS+=(claude)
+  AGENTS+=("${SKILL_AGENTS[@]}")
+  export AETHER_INSTALL_AGENTS="${AGENTS[*]}"
   exec bash "$SCRIPT_DIR/bin/aether" install "${ENGINE_ARGS[@]}"
 fi
 

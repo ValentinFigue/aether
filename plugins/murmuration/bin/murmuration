@@ -11,17 +11,22 @@
 #   murmuration status            render every queue item and session
 #   murmuration next [--dry-run] [--slug=<slug>] [--session-command=<cmd>]
 #   murmuration retry <slug> [--session-command=<cmd>]
+#   murmuration wait <slug>       suspend a manual item's budget clock
+#   murmuration resume <slug>     run a waiting item's budget clock again
 #   murmuration prune [--dry-run]
 #
-# `status` and `prune` are local-only. `next` and `retry` touch the network
-# twice, both after the session ends cleanly: the push and the PR. The session
-# itself can never push — its agent profile denies `git push` and `gh pr` at
-# the tool layer, and the launcher never runs it with approval bypassed.
+# `status`, `prune`, `wait` and `resume` are local-only. `next` and `retry`
+# touch the network twice, both after the session ends cleanly: the push and
+# the PR. The session itself can never push — its agent profile denies
+# `git push` and `gh pr` at the tool layer, and the launcher never runs it
+# with approval bypassed.
 #
 # Trust is per item, read from the queue file's `trust:` header: `full` (the
 # default) launches the unattended swarm-worker profile headless; `manual`
 # launches the asking swarm-gated profile attached to the terminal, and is
-# refused outright when there is no TTY to answer its prompts.
+# refused outright when there is no TTY to answer its prompts. A manual item
+# whose approval is pending flips to `waiting` (`wait`/`resume`): the budget
+# clock and the max_parallel slot pause, the worktree and session do not.
 set -u
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -93,7 +98,9 @@ _deps_missing() { # _deps_missing <slug> — deps without a done state, or nothi
 
 # ── Session state ────────────────────────────────────────────────────────────
 # Line 1: state|branch|worktree|pid|started_epoch|budget_minutes — then a
-# free-form parking note on the lines below, written on quarantine.
+# free-form parking note on the lines below, written on quarantine, and the
+# wait interval records of a manual item (`wait|<from>|<to>` epochs; an open
+# wait is `wait|<from>`).
 
 _state_read() { # _state_read <slug> varname... — loads state fields, empty when absent
   local f="$(_sdir)/$1"
@@ -102,10 +109,19 @@ _state_read() { # _state_read <slug> varname... — loads state fields, empty wh
   IFS='|' read -r "$@" <<< "$(head -1 "$f")"
 }
 
+_state_head() { # <slug> — line 1's state field, empty when no state file
+  local f="$(_sdir)/$1" line=""
+  [ -f "$f" ] || return 0
+  line="$(head -1 "$f")"
+  printf '%s' "${line%%|*}"
+}
+
 _state_note() { # _state_note <slug> — the parking note lines, if any
   local f="$(_sdir)/$1"
   [ -f "$f" ] || return 0
-  tail -n +2 "$f"
+  # The wait interval records ride in the same file but are bookkeeping, not
+  # note text — the reader of a parking note wants the why, not the epochs.
+  tail -n +2 "$f" | grep -v '^wait|'
 }
 
 _state_write() { # _state_write <slug> <state|branch|worktree|pid|started_epoch|budget_minutes> [note lines on stdin]
@@ -113,6 +129,54 @@ _state_write() { # _state_write <slug> <state|branch|worktree|pid|started_epoch|
   mkdir -p "$(_sdir)"
   printf '%s\n' "$2" > "$f"
   cat >> "$f"
+}
+
+# ── The waiting clock ─────────────────────────────────────────────────────────
+# A manual item's approvals happen at the terminal, so only the user knows
+# when one is pending. `wait`/`resume` flip the state and record the
+# intervals; elapsed is now − started − Σ intervals everywhere — the status
+# render, OVERDUE and the watchdog — so an approval never eats budget.
+
+_wait_flip() { # <slug> <newstate-or-empty> — one rewrite: restate line 1 when
+                # non-empty, close an open wait record, open one when the new
+                # state is waiting
+  local f="$(_sdir)/$1" want="$2" now tmp line first=1 tag from to _rest
+  now="$(date +%s)"
+  tmp="$f.tmp.$$.$RANDOM"
+  {
+    while IFS= read -r line; do
+      if [ "$first" -eq 1 ]; then
+        first=0
+        if [ -n "$want" ]; then
+          printf '%s|%s\n' "$want" "${line#*|}"
+        else
+          printf '%s\n' "$line"
+        fi
+      else
+        IFS='|' read -r tag from to _rest <<< "$line"
+        if [ "$tag" = wait ] && [ -n "$from" ] && [ -z "${to:-}" ]; then
+          printf 'wait|%s|%s\n' "$from" "$now"
+        else
+          printf '%s\n' "$line"
+        fi
+      fi
+    done < "$f"
+    if [ "$want" = waiting ]; then
+      printf 'wait|%s\n' "$now"
+    fi
+  } > "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+}
+
+_wait_total() { # <slug> <now> — seconds spent waiting: closed intervals, plus an open one to now
+  local f="$(_sdir)/$1" now="$2" total=0 tag from to _rest
+  [ -f "$f" ] || { printf '0'; return 0; }
+  while IFS='|' read -r tag from to _rest; do
+    [ "$tag" = wait ] || continue
+    [ -n "$from" ] || continue
+    [ -n "$to" ] || to="$now"
+    total=$((total + to - from))
+  done < "$f"
+  printf '%s' "$total"
 }
 
 # ── Generation token ─────────────────────────────────────────────────────────
@@ -163,8 +227,9 @@ _blocked_slugs() { # queue files with no session whose deps are not all done
 
 _cmd_status() {
   local qdir sdir; qdir="$(_qdir)"; sdir="$(_sdir)"
-  local running=0 quarantined=0 done_n=0 ready_n=0
+  local running=0 waiting_n=0 quarantined=0 done_n=0 ready_n=0
   local slug line state branch worktree pid started budget elapsed stale
+  local now=0 waited=0
   local pause=0
 
   printf 'flock — %s\n' "$(basename "$(_root)")"
@@ -174,10 +239,14 @@ _cmd_status() {
   while IFS= read -r slug; do
     [ -n "$slug" ] || continue
     _state_read "$slug" state branch worktree pid started budget
+    now="$(date +%s)"
     case "$state" in
       running)
         running=$((running + 1))
-        elapsed=$(( ($(date +%s) - started) / 60 ))
+        # Waited time never counts against a manual item's budget: a resumed
+        # item's clock picks up where it left off.
+        waited="$(_wait_total "$slug" "$now")"
+        elapsed=$(( (now - started - waited) / 60 ))
         if kill -0 "$pid" 2>/dev/null; then
           if [ "$elapsed" -gt "$budget" ]; then
             printf '  %-11s %-28s %s  %sm/%sm  OVERDUE\n' running "$slug" "$branch" "$elapsed" "$budget"
@@ -189,6 +258,20 @@ _cmd_status() {
           # the state was never updated. Say so; the fix is `prune` or a
           # hand-written state, never a silent relaunch over the top.
           printf '  %-11s %-28s %s  STALE — session %s is gone, state still says running\n' running "$slug" "$branch" "$pid"
+        fi
+        ;;
+      waiting)
+        # A waiting item frees its max_parallel slot but still holds its
+        # worktree and session — render both facts, or the held work goes
+        # invisible while it piles up.
+        waiting_n=$((waiting_n + 1))
+        waited="$(_wait_total "$slug" "$now")"
+        elapsed=$(( (now - started - waited) / 60 ))
+        if kill -0 "$pid" 2>/dev/null; then
+          printf '  %-11s %-28s %s  %sm/%sm  waited %sm — approval pending; murmuration resume %s; worktree held: %s\n' \
+            waiting "$slug" "$branch" "$elapsed" "$budget" "$((waited / 60))" "$slug" "$worktree"
+        else
+          printf '  %-11s %-28s %s  STALE — session %s is gone, state still says waiting\n' waiting "$slug" "$branch" "$pid"
         fi
         ;;
       quarantined)
@@ -222,8 +305,8 @@ _cmd_status() {
     printf '  %-11s %-28s (waiting on%s)\n' blocked "$slug" "$(_deps_missing "$slug")"
   done < <(_blocked_slugs)
 
-  printf '— %d running, %d quarantined, %d done, %d blocked, %d ready (max %d parallel)\n' \
-    "$running" "$quarantined" "$done_n" "$blocked_n" "$ready_n" "$(_cfg max_parallel 2)"
+  printf '— %d running, %d waiting, %d quarantined, %d done, %d blocked, %d ready (max %d parallel)\n' \
+    "$running" "$waiting_n" "$quarantined" "$done_n" "$blocked_n" "$ready_n" "$(_cfg max_parallel 2)"
 
   # Three quarantined in a row from one cluster means intake missed a
   # coupling — widening into it multiplies the waste, so say it out loud.
@@ -397,27 +480,34 @@ _watchdog() { # <slug> <sess_pid> <rund> <started> <budget> <attached>
   # launcher's process group — the signal would kill the launcher and the
   # terminal's foreground job with it — so it goes to the PID alone.
   local slug="$1" sess_pid="$2" rund="$3" started="$4" budget="$5" attached="$6"
-  local limit=$((budget * 60)) stage=0 over sig
+  local limit=$((budget * 60)) stage=0 over sig now waited
   while kill -0 "$sess_pid" 2>/dev/null; do
-    over=$(( $(date +%s) - started - limit ))
-    # The note is written before the signal: the launcher's `wait` returns
-    # the instant the session dies, and the note must already be on disk by
-    # then — a note written after the kill races the launcher's own
-    # teardown. If the signal finds nothing to kill, the session died on its
-    # own and the note is a lie: remove it.
-    sig=""
-    if [ "$over" -ge 300 ] && [ "$stage" -lt 2 ]; then
-      stage=2; sig=KILL
-      printf 'budget watchdog: the session outlived its budget by %ss — killed\n' "$over" > "$rund/watchdog.txt"
-    elif [ "$over" -ge 0 ] && [ "$stage" -lt 1 ]; then
-      stage=1; sig=TERM
-      printf 'budget watchdog: the session outlived its budget — terminated\n' > "$rund/watchdog.txt"
-    fi
-    if [ -n "$sig" ]; then
-      if [ "$attached" -eq 1 ]; then
-        kill -s "$sig" "$sess_pid" 2>/dev/null || rm -f "$rund/watchdog.txt"
-      else
-        kill -s "$sig" -- "-$sess_pid" 2>/dev/null || rm -f "$rund/watchdog.txt"
+    # A waiting item's clock is suspended — the watchdog holds its fire until
+    # `resume` flips the state back, and the elapsed it measures already
+    # excludes every wait interval, so an approval never eats budget.
+    if [ "$(_state_head "$slug")" != waiting ]; then
+      now="$(date +%s)"
+      waited="$(_wait_total "$slug" "$now")"
+      over=$(( now - started - limit - waited ))
+      # The note is written before the signal: the launcher's `wait`
+      # returns the instant the session dies, and the note must already be
+      # on disk by then — a note written after the kill races the launcher's
+      # own teardown. If the signal finds nothing to kill, the session died
+      # on its own and the note is a lie: remove it.
+      sig=""
+      if [ "$over" -ge 300 ] && [ "$stage" -lt 2 ]; then
+        stage=2; sig=KILL
+        printf 'budget watchdog: the session outlived its budget by %ss — killed\n' "$over" > "$rund/watchdog.txt"
+      elif [ "$over" -ge 0 ] && [ "$stage" -lt 1 ]; then
+        stage=1; sig=TERM
+        printf 'budget watchdog: the session outlived its budget — terminated\n' > "$rund/watchdog.txt"
+      fi
+      if [ -n "$sig" ]; then
+        if [ "$attached" -eq 1 ]; then
+          kill -s "$sig" "$sess_pid" 2>/dev/null || rm -f "$rund/watchdog.txt"
+        else
+          kill -s "$sig" -- "-$sess_pid" 2>/dev/null || rm -f "$rund/watchdog.txt"
+        fi
       fi
     fi
     sleep 30
@@ -432,6 +522,12 @@ _quarantine() { # <slug> <branch> <worktree> <started> <budget> <rundir> <why>
   local slug="$1" branch="$2" wt="$3" started="$4" budget="$5" rund="$6" why="$7"
   local sdir cost where log_tail="" kept=""
   sdir="$(_sdir)"
+
+  # The wait records below line 1 are the item's clock history — they survive
+  # the teardown (_post_session has just closed any open interval) and are
+  # kept out of the note render by _state_note.
+  local waits=""
+  waits="$(grep '^wait|' "$sdir/$slug" 2>/dev/null || true)"
 
   # The parking note's evidence is collected before the teardown clears the
   # launcher's own copies of it. The log tail rides along because the note
@@ -477,6 +573,7 @@ _quarantine() { # <slug> <branch> <worktree> <started> <budget> <rundir> <why>
   # note says why it was kept. Writing it earlier let a report (or a test)
   # observe `quarantined` while the worktree still stood.
   { printf 'quarantined|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget"
+    [ -n "$waits" ] && printf '%s\n' "$waits"
     printf '%s\n' "$why"
     if [ -n "$log_tail" ]; then
       printf 'last lines of %s/log.txt:\n' "$rund"
@@ -491,6 +588,13 @@ _quarantine() { # <slug> <branch> <worktree> <started> <budget> <rundir> <why>
 _post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> <budget> [watchdog note]
   local slug="$1" branch="$2" wt="$3" rund="$4" verify="$5" rc="$6" started="$7" budget="$8"
   local watchdog_note="${9:-}"
+
+  # An open wait interval is closed before any final state is written, so a
+  # killed item never overstates its elapsed — and the closed records are
+  # carried into the state file the exit contract leaves behind.
+  _wait_flip "$slug" ""
+  local waits=""
+  waits="$(grep '^wait|' "$sdir/$slug" 2>/dev/null || true)"
 
   local why=""
   if [ -n "$watchdog_note" ]; then
@@ -550,9 +654,12 @@ _post_session() { # <slug> <branch> <worktree> <rundir> <verify> <rc> <started> 
   rm -f "$sdir/$slug.gen"
   if command -v gh >/dev/null 2>&1 \
     && gh pr create --draft --title "$title" --body-file "$body" --head "$branch" >>"$rund/log.txt" 2>&1; then
-    printf 'done|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget" > "$sdir/$slug"
+    { printf 'done|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget"
+      [ -n "$waits" ] && printf '%s\n' "$waits"
+    } > "$sdir/$slug"
   else
     { printf 'done|%s|%s||%s|%s\n' "$branch" "$wt" "$started" "$budget"
+      [ -n "$waits" ] && printf '%s\n' "$waits"
       printf 'pushed, but the PR could not be opened — open it by hand from branch %s\n' "$branch"
     } > "$sdir/$slug"
   fi
@@ -634,7 +741,7 @@ _launch() { # <slug> <session_cmd> <dry_run>
     [ "${first%%|*}" = running ] && running=$((running + 1))
   done
   if [ "$running" -ge "$maxp" ]; then
-    printf 'refusing: %d running session(s) is the maximum (max_parallel %d)\n' "$running" "$maxp"
+    printf 'refusing: %d running session(s) is the maximum (max_parallel %d) — waiting items free their slot and do not count\n' "$running" "$maxp"
     return 0
   fi
 
@@ -969,6 +1076,45 @@ _cmd_retry() { # <slug> [--session-command=<cmd>]
   _launch "$slug" "$session_cmd" 0
 }
 
+# ── wait / resume — the manual item's clock ──────────────────────────────────
+# A manual item's approvals happen at the terminal, so only the user knows
+# when one is pending — the wrapper never guesses (V1 is explicit, no prompt
+# auto-detection). These two commands are the user's half of that bargain:
+# `wait` suspends the budget clock while an approval is pending, `resume`
+# runs it again. Local-only state writes, like prune.
+
+_cmd_wait() { # <slug> — flip a running manual item to waiting, clock suspended
+  local slug="${1:-}" f state trust
+  [ -n "$slug" ] || _die "usage: murmuration wait <slug>"
+  case "$slug" in --help) _usage; return 0 ;; esac
+  f="$(_sdir)/$slug"
+  [ -f "$f" ] || _die "$slug has no session state"
+  _state_read "$slug" state _w_branch _w_wt _w_pid _w_started _w_budget
+  [ "$state" = running ] \
+    || _die "$slug is $state, not running — wait suspends a running item's clock"
+  trust="$(_qheader "$slug" trust)"
+  [ -n "$trust" ] || trust=full
+  [ "$trust" = manual ] \
+    || _die "$slug runs in full trust — there is no approval to wait on"
+  _wait_flip "$slug" waiting || _die "could not update $slug's state"
+  printf 'waiting: %s — the budget clock is suspended while the approval is pending; murmuration resume %s runs it again\n' \
+    "$slug" "$slug"
+}
+
+_cmd_resume() { # <slug> — flip a waiting item back to running, clock restored
+  local slug="${1:-}" f state waited
+  [ -n "$slug" ] || _die "usage: murmuration resume <slug>"
+  case "$slug" in --help) _usage; return 0 ;; esac
+  f="$(_sdir)/$slug"
+  [ -f "$f" ] || _die "$slug has no session state"
+  _state_read "$slug" state _w_branch _w_wt _w_pid _w_started _w_budget
+  [ "$state" = waiting ] \
+    || _die "$slug is $state, not waiting — resume restarts a waiting item's clock"
+  waited="$(_wait_total "$slug" "$(date +%s)")"
+  _wait_flip "$slug" running || _die "could not update $slug's state"
+  printf 'resumed: %s — the budget clock runs again (waited %sm in total)\n' "$slug" "$((waited / 60))"
+}
+
 # ── prune ────────────────────────────────────────────────────────────────────
 
 _cmd_prune() {
@@ -1012,12 +1158,14 @@ Usage:
                                          launch the top ready queue item
   murmuration retry <slug> [--session-command=<cmd>]
                                          relaunch a quarantined item
+  murmuration wait <slug>                suspend a manual item's budget clock (an approval is pending)
+  murmuration resume <slug>              run a waiting item's budget clock again
   murmuration prune [--dry-run]           remove worktrees of done items
   murmuration profile                    print both session policies (full and manual trust)
 
-status and prune are local-only; next and retry push and open a PR, and only
-after the session finished cleanly and its verify command passed. profile
-prints what next installs into ~/.vibe/agents/ on first use.
+status, prune, wait and resume are local-only; next and retry push and open a
+PR, and only after the session finished cleanly and its verify command
+passed. profile prints what next installs into ~/.vibe/agents/ on first use.
 EOF
 }
 
@@ -1031,7 +1179,7 @@ main() {
   # The repo root is needed by everything that touches the flock; `profile`
   # and `help` are repo-independent and must print anywhere.
   case "${1:-status}" in
-    status|next|retry|prune)
+    status|next|retry|prune|wait|resume)
       _ROOT_CACHE="$(git rev-parse --show-toplevel 2>/dev/null)" \
         || _die "not inside a git repository" ;;
   esac
@@ -1039,6 +1187,8 @@ main() {
     status) _cmd_status ;;
     next) shift; _cmd_next "$@" ;;
     retry) shift; _cmd_retry "$@" ;;
+    wait) shift; _cmd_wait "$@" ;;
+    resume) shift; _cmd_resume "$@" ;;
     prune) shift; _cmd_prune "$@" ;;
     profile) _cmd_profile ;;
     help|-h|--help) _usage ;;

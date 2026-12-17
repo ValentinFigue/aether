@@ -58,7 +58,7 @@ murm "$FIXTURE" status
 assert_contains "$OUT" "STALE" "a running state with a dead pid is called STALE"
 assert_contains "$OUT" "session exited 3 (time limit)" "parking notes are shown"
 assert_contains "$OUT" "ready       alpha-item" "a queue file with no state is ready"
-assert_contains "$OUT" "1 running, 1 quarantined, 1 done, 0 blocked, 1 ready" "the summary counts every state"
+assert_contains "$OUT" "1 running, 0 waiting, 1 quarantined, 1 done, 0 blocked, 1 ready" "the summary counts every state"
 
 # A fresh fixture: the PAUSE read is recency-ordered, and an unclustered
 # quarantine between the clustered ones should break the chain — so the

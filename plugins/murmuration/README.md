@@ -87,10 +87,14 @@ graph.
 state|branch|worktree|pid|started_epoch|budget_minutes
 ```
 
-with state ∈ `running | quarantined | done`. The lines below are a free-form
-parking note, written when an item is quarantined: stop reason from the
-session's export, the cost, the session's own where-this-stands section, and
-the last lines of the session log.
+with state ∈ `running | waiting | quarantined | done`. `waiting` is a manual
+item with an approval pending — see "The waiting clock". The lines below are
+a free-form parking note, written when an item is quarantined: stop reason
+from the session's export, the cost, the session's own where-this-stands
+section, and the last lines of the session log. The item's wait interval
+records ride in the same file — `wait|<from>|<to>` epochs, one per wait —
+and are bookkeeping, not note text: the note render skips them, and an open
+wait (`wait|<from>`, no `to`) means the clock is suspended right now.
 
 Alongside the state file sits `<slug>.gen`, the generation token: minted at
 every launch, re-minted by `retry` before it cleans up, removed when the item
@@ -122,6 +126,25 @@ parking note under `.aether/swarm/state/parking/`, deletes the branch and
 relaunches the item — refusing first if the branch has commits (work a human
 has not reviewed is not an item to rerun) or the worktree is still standing
 (the parking note says why it was kept).
+
+## The waiting clock
+
+A manual item's approvals happen at the terminal, so only the user knows
+when one is pending — the wrapper never guesses (V1 is explicit: no prompt
+auto-detection). `murmuration wait <slug>` flips a running manual item to
+`waiting` and stamps the transition; `murmuration resume <slug>` flips it
+back. The state file records the intervals (`wait|<from>|<to>`; an open
+wait closes at `resume` or at teardown, so a killed item never overstates
+its elapsed), and elapsed is `now − started − Σ intervals` everywhere it is
+computed: the status render, the OVERDUE line, and the budget watchdog —
+which skips a waiting item entirely.
+
+A waiting item frees its `max_parallel` slot — only `running` sessions
+count, and the launch refusal names that rule — but holds its worktree and
+session: resources do not pause, only the clock and the slot do.
+`murmuration status` renders waiting items with their waited total and
+held worktree, so the held work stays visible while it piles up; revisit a
+cap on waiting items if that ever bites.
 
 ## The session policies — `swarm-worker`, `swarm-gated`
 

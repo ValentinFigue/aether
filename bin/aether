@@ -10,9 +10,10 @@ LEGACY_GLOBAL_MANIFEST="$HOME/.claude/aether.manifest"
 LEGACY_LOCAL_MANIFEST=".claude/aether.manifest"
 LEGACY_LOCAL_HOOKS=".claude/hooks"
 
-# Fallback only. The live list comes from _plugins_available(), which reads the
-# manifests, so a new plugin appears in `aether status` by existing.
-PLUGINS="bonsai whetstone temper cairn"
+# Fallback only, never the source of truth. The live list comes from
+# _plugins_available(), which reads the manifests, so a new plugin appears in
+# `aether status` by existing; this list must not drift behind it again.
+PLUGINS="bonsai cairn murmuration splice temper trellis whetstone"
 
 usage() {
   cat << 'EOF'

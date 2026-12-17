@@ -132,9 +132,8 @@ _mf_warm() {
 }
 
 
-# Every plugin with a manifest in the clone. Replaces the hardcoded
-# PLUGINS="bonsai whetstone temper cairn", so a new plugin appears in
-# `aether status` by existing.
+# Every plugin with a manifest in the clone. Replaces the hardcoded PLUGINS=
+# list, so a new plugin appears in `aether status` by existing.
 _plugins_available() {
   local repo; repo=$(_repo_root) || return 0
   local d

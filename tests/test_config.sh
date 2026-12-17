@@ -103,6 +103,14 @@ case "$out" in
   *) pass "--values drops the prose" ;;
 esac
 
+# The capture pair from tests/lib.sh: the byte-identity gate the config
+# refactor improvised by hand, now one call. Whatever touches the reader
+# next, this output must not drift by a byte.
+cd "$P"
+capture_out show_temper env HOME="$H" bash "$CLI" config show temper
+assert_same_out show_temper env HOME="$H" bash "$CLI" config show temper
+cd "$REPO"
+
 # ── every key is documented ──────────────────────────────────────────────────
 # A key with no doc and no used_by is a key nobody can discover: it appears in
 # `config show` as a bare name, and there is nothing to grep for.

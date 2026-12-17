@@ -9,6 +9,12 @@ number. Their individual histories are preserved under
 
 ## [Unreleased]
 
+## [2.0.1] — 2026-12-17
+
+### Fixed
+
+- **`aether update` replays the recorded agent set** — `cmd_update` re-ran install.sh with the scope, the CLAUDE.md flag and no-bonsai, but never an agent flag, and install.sh refuses to guess an agent — every `aether update` died at that refusal. The agent set now travels from install.sh to the engine by environment and is recorded in the manifest as `agents=`; update replays it. A manifest without the line predates the fix and says so — one manual re-install records the set, the same move the missing-`repo=` path has always made.
+
 ## [2.0.0] — 2026-12-17
 
 ### Added

@@ -14,7 +14,7 @@ aether config set|unset <section>.<key> [value] [global]
 aether config path|edit [global]
 aether check [path...] [--all] [--raw]   Run this project's [project] commands
 aether project for <file...>             Which monorepo areas those files touch
-aether plan [status|path|hash]           The plan the gate sees, and its critique state
+aether plan [status|path|hash]           The plan the gate sees, its critique state and its closing state
 aether review [status|show|list|record]  Reviews: was it reviewed, and what did it say
 aether plan critique [--history]         whetstone's critique for the plan the gate sees
 aether trust [status|list|forget|prune]
@@ -180,6 +180,12 @@ $ aether review show --raw | glow -
 — the authoritative copy, and the one the gate hashes. It says so when the plan has
 changed since the critique was written. `--history` reads the accumulated
 `.aether/out/CRITIQUE.md` instead.
+
+The plan's **closing state** lives in the plan file too: a review whose plan-coverage
+pass found every section landed appends one line, `<!-- aether:plan-state done date=… -->`,
+and `aether plan status` renders it — the marker is excised from the plan hash, so
+closing a plan does not reopen its critique. A plan with uncovered sections gets no
+marker and stays open past its PR.
 
 Reports written from 1.8.0 carry a marker with a timestamp, the scope and the counts.
 Older ones are still listed and shown, from their heading — they simply have no scope and

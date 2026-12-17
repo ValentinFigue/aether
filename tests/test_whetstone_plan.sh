@@ -311,4 +311,37 @@ critique "$P/.aether/plans/feature.md"
 r=$(fire "$H" "$P" "$PUSH")
 assert_eq "0" "${r%%	*}" "…and a critique inside it satisfies the gate"
 
+# ── 13. the closing state ───────────────────────────────────────────────────
+# A review whose plan-coverage pass found every section landed appends one line.
+# It must not read as a plan edit, or the very review that closes a plan would
+# flip it back to stale on the spot.
+suite "the plan closing state"
+D=$(mk)
+printf '# P\nbody\n' > "$D/p.md"; critique "$D/p.md"
+assert_eq "critiqued" "$( . "$LIB"; aether_plan_state "$D/p.md" )" "baseline: critiqued"
+printf '<!-- aether:plan-state done date=2026-12-20T10:00Z -->\n' >> "$D/p.md"
+assert_eq "critiqued" "$( . "$LIB"; aether_plan_state "$D/p.md" )" \
+  "closing a plan does not reopen its critique"
+assert_eq "2026-12-20T10:00Z" "$( . "$LIB"; aether_plan_done "$D/p.md" )" \
+  "the closing date is read back"
+printf '# P\nbody\n' > "$D/open.md"
+assert_eq "" "$( . "$LIB"; aether_plan_done "$D/open.md" )" "an open plan has no closing date"
+printf '<!-- aether:plan-state done -->\n' > "$D/nodate.md"
+assert_eq "" "$( . "$LIB"; aether_plan_done "$D/nodate.md" )" \
+  "a marker with no date reads as open"
+
+# And status renders what the marker says — no line while the plan is open.
+H=$(mk); P=$(newproj); mkdir -p "$H/.claude/plans"
+A="$H/.claude/plans/closed.md"; printf '# A\nbody\n' > "$A"
+record "$H" "$P" "$A"; critique "$A"
+out=$( cd "$P" && env HOME="$H" bash "$CLI" plan status )
+case "$out" in
+  *"every section landed"*) fail "an open plan renders no closing line" "$out" ;;
+  *) pass "an open plan renders no closing line" ;;
+esac
+printf '<!-- aether:plan-state done date=2026-12-20T10:00Z -->\n' >> "$A"
+out=$( cd "$P" && env HOME="$H" bash "$CLI" plan status )
+assert_contains "$out" "done — every section landed (2026-12-20T10:00Z)" \
+  "plan status renders the plan done"
+
 summary

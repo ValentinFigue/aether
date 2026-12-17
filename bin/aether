@@ -25,7 +25,7 @@ Usage:
                                         Run this project's [project] commands,
                                         per monorepo area
   aether project for <file...>          Which areas those files belong to
-  aether plan [status|path|hash]        The plan the gate sees, and its critique state
+  aether plan [status|path|hash]        The plan the gate sees, its critique state and its closing state
   aether review [record|status]         Has what you are about to push been reviewed?
   aether doctor [--fix] [--deep]        Check the install, config and trust
   aether docs                           Check the docs against the code and config

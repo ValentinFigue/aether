@@ -431,6 +431,24 @@ $ aether plan status
   ! the plan changed after its last critique   fix: /critique-plan
 ```
 
+The plan's **closing state** lives in the same file. A review whose plan-coverage pass
+walked every section and found each landed appends one more line — behind a marker the
+hash above excises, so closing a plan does not reopen its critique:
+
+```markdown
+<!-- aether:plan-state done date=2026-12-20T10:00Z -->
+```
+
+```
+$ aether plan status
+  plan:   .aether/plans/rate-limiting.md
+  ✓ critiqued, and current
+  ✓ done — every section landed (2026-12-20T10:00Z)
+```
+
+A plan with uncovered sections gets no marker and stays open past its PR — visible,
+not lost.
+
 whetstone nudges when you present the plan, on the first source write, and at
 `git commit` — once per uncritiqued plan, not once per project. Leaving plan mode is
 the one place it is structurally incapable of interfering: that branch prints and

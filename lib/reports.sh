@@ -392,7 +392,7 @@ cmd_plan() {
     critique) _plan_critique "$@" ;;
     help|--help|-h)
       printf 'aether plan <subcommand>\n\n'
-      printf '  status              The plan the gate sees, and its critique state\n'
+      printf '  status              The plan the gate sees, its critique state and its closing state\n'
       printf '  critique [--raw]    That plan\047s critique, read from the plan itself\n'
       printf '  critique --history  Every critique, from .aether/out/CRITIQUE.md\n'
       printf '  path                Where the recorded plan is\n'
@@ -404,7 +404,7 @@ cmd_plan() {
       [ -n "$f" ] || { printf 'No plan recorded.\n'; return 1; }
       aether_plan_hash "$f"; printf '\n' ;;
     status)
-      local f state seen
+      local f state seen done
       f=$(aether_plan_file)
       if [ -z "$f" ]; then
         printf '  no plan recorded for this project\n'
@@ -421,6 +421,11 @@ cmd_plan() {
                        _dr_fix "/critique-plan" ;;
           *)           _dr_warn "the recorded plan file is gone" ;;
         esac
+        # The closing state a plan-coverage pass writes when every section
+        # landed. Absent is the default: an open plan gets no line of its own —
+        # staying the tracked plan is what keeps it visible past its PR.
+        done=$(aether_plan_done "$f")
+        [ -n "$done" ] && _dr_ok "done — every section landed ($done)"
       fi
       # Whether Claude Code delivers PreToolUse for ExitPlanMode could not be
       # determined from outside the tool, so the gate records the first time it sees

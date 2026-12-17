@@ -104,7 +104,17 @@ No Python, npm, or build step required. Just bash and Claude Code.
 /critique-diff --skip=docs         Everything except it
 /critique-diff --severity=red      Report only blockers
 /critique-diff --target=src/auth.py  Scope to one file
+/critique-diff --fix               Apply the mechanical findings, unstaged
 ```
+
+`--fix` applies only what the report's structured blocks name — a fenced
+`aether-fix` block carrying the file, line, exact current text and exact
+replacement for a finding whose edit needs no decision. A critic emits a block
+only when both strings can be named exactly; everything else stays prose. The
+blocks land in the working tree unstaged, the applied diff is printed, and
+`aether check` runs over the touched files — the commit stays the user's. A 🔴
+finding is never auto-applied: the gate owns blockers, and re-runs once they
+are fixed by hand.
 
 ---
 

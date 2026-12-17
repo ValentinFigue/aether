@@ -153,7 +153,7 @@ description: >
   Do not use for an open PR (critique-pr, interview-pr), for a plan
   (critique-plan), or for explaining code with no diff involved.
 user-invocable: true
-argument-hint: "[--only=<critics>] [--skip=<critics>] [--severity=red,yellow] [--diff=staged|unstaged|all|<ref>] [--target=<file>]"
+argument-hint: "[--only=<critics>] [--skip=<critics>] [--severity=red,yellow] [--diff=staged|unstaged|all|<ref>] [--target=<file>] [--fix]"
 ---
 
 EOF

@@ -537,6 +537,7 @@ imports that a text replace silently misses. Always dry-run a mutating tool firs
 /critique-diff --target=src/auth.py # one file
 /critique-diff --only=correctness,risk
 /critique-diff --severity=red,yellow
+/critique-diff --fix                # apply the mechanical findings, unstaged
 
 /critique-pr                        # the PR for the current branch
 /critique-pr --pr=42
@@ -561,6 +562,13 @@ asking whether any sentence describing a behaviour this diff changes is still tr
 `/critique-pr` adds a sixth that only makes sense for a PR: whether the description
 still matches the code. An *omitted* change is weighted above an inaccurate one — a reviewer who
 trusts the description will not go looking for what it does not name.
+
+`/critique-diff --fix` applies the mechanical half of the report — findings that carry
+a structured block naming the file, line, exact current text and exact replacement —
+to the working tree unstaged, prints the applied diff and runs `aether check` over the
+touched files. A block exists only when the edit needs no decision; judgment findings
+stay prose, and a 🔴 is never auto-applied: the gate owns blockers. The commit stays
+the user's either way.
 
 `/interview-pr` is for the PRs those one-shot reviews fail on: too complex to follow,
 so the review collapses into "5K changes: LGTM". It walks the reviewer through the

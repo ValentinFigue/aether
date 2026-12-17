@@ -42,6 +42,7 @@ critical_paths: *auth*, *permission*, *token*, migrations/, *alembic*, *.sql, *s
 | `--diff=all` | Review all changes since HEAD |
 | `--diff=<commit-ish>` | Review diff between that commit and HEAD |
 | `--target=<file>` | Scope review to a single file |
+| `--fix` | After the report, apply the structured fix blocks to the working tree (see "Structured fix blocks") |
 | `--off` | Print "temper disabled for this run." and stop |
 | `--help` | Print this flag table and stop |
 
@@ -245,6 +246,38 @@ Rate each finding: 🔴 blocker / 🟡 significant / 🟢 minor
 
 ---
 
+## Structured fix blocks (opt-in)
+
+A mechanical finding — a typo, a missing quote, a wrong flag, dead code with
+zero references — may carry a structured block alongside its prose. The block
+is what makes the finding mechanical, not the critic's confidence in it: a
+critic emits one ONLY when it can name both the exact current text and the
+exact replacement, and the edit needs no decision — no partial fixes, no
+"consider changing", no choice between alternatives. When in doubt, prose: a
+block that turns out to hide a judgment is worse than a finding the human
+retypes.
+
+The format is fixed and greppable, so a review or a test can audit everything
+`--fix` could ever touch:
+
+```aether-fix
+finding: 3
+file: src/auth.py
+line: 42
+old: imoport os
+new: import os
+```
+
+- `file` is repo-relative; `line` is the line number at review time.
+- `old` is the exact current content of that line, byte-for-byte; `new` is
+  the exact replacement. Both are single lines — a multi-line edit is a
+  judgment, not a mechanical fix, and stays prose.
+- `new` with nothing after the colon deletes the line.
+- One block per finding, tied to it by `finding:`. A report with no mechanical
+  findings has no blocks and no trace of the format.
+
+---
+
 ## Report format
 
 After all selected passes, output:
@@ -263,7 +296,11 @@ After all selected passes, output:
 > If no findings at all: state "Nothing to flag — looks good to ship."
 > If no blockers or significant findings: state "No critical issues. Minor observations only." and list them briefly.
 
-Do not rewrite the code. Surface findings only. The developer decides what to act on.
+Findings that carry a structured block list it under a `### Mechanical fixes`
+heading after the counts; a report with none omits the heading.
+
+Without `--fix`, do not rewrite the code. Surface findings only. The developer
+decides what to act on.
 
 ---
 
@@ -276,6 +313,38 @@ After the report:
 
 - **If all findings are 🟡 or 🟢:**
   > Output a one-line summary, e.g.: _"3 findings (0 🔴, 2 🟡, 1 🟢). Good to ship with the above addressed."_
+
+---
+
+## --fix
+
+`--fix` runs after the report and the gate, and changes neither: a structured
+block never overrides a 🔴 gate. For each block in the report:
+
+1. **Apply** it — but only if the line at `line` in `file` still matches `old`
+   byte-for-byte; the file may have changed since the review. Replace it with
+   `new`, in the **working tree only**: never `git add`, never commit, never
+   push.
+2. **Print the applied diff** — `git diff` over the touched files.
+3. **Run `aether check` over the touched files** — the only thing that executes
+   `[project]` commands — and report what ran, per the measurement pass rules.
+
+Then list every finding that was **not** applied, one line each, with a reason:
+
+- **no block** — a prose finding; there was nothing mechanical to apply
+- **judgment** — the fix would need a decision
+- **🔴-rated** — never applied, with or without a block. The gate owns
+  blockers: fix it by hand (the block, if any, is the recipe) and re-run the
+  review; `--fix` never marks a 🔴 resolved.
+- **old text not found** — the file changed since the review; re-review.
+
+Idempotent: with nothing applicable — no blocks in the report, or every
+block's `old` already gone — print "Nothing to apply." and exit as the report
+alone would.
+
+The applied diff is the user's to review and commit — unstaged, uncommitted,
+and nothing pushed: `--fix` is the report's mechanical half, not a path around
+its judgment half.
 
 ---
 

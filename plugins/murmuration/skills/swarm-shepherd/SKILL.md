@@ -199,6 +199,19 @@ Notion page simple and human — the readers are humans, not machines.
 Inputs: the campaign's evidence. Approval gate: the retro is shown in chat
 first. Output: updated knobs, the v2 backlog, a pruned flock.
 
+Before the retro, run the local swarm launcher's trace report over the
+campaign's plan file: it renders `section → item → PR → merged|open|parked|missing`
+from the queue files' `plan:` anchors, the session records and the PR record
+the launcher writes at handoff — and exits nonzero while holes remain:
+sections no item implements, items that never landed (parked, or done with
+no PR), PRs no plan section claims, anchors that no longer resolve. The
+digest carries the trace output, and every hole is then either a named v2
+backlog entry or an explicit waiver with its reason, written in the digest —
+a hole that is neither keeps the campaign open, because the trace keeps
+exiting nonzero on it and nobody has answered it. `plan: none` items are
+flagged too: the close-out asks why each exists and answers with a backlog
+entry or a waiver, never silence.
+
 Per-item time spent, quarantine rate, how the review slots felt — then one
 changed knob justified by a measured fact. Write the v2 backlog from
 evidence with owners-or-never labels: first-pass automated PR review,

@@ -329,7 +329,9 @@ The `swarm-shepherd` skill (this plugin's `skills/` tree) is the supervisor:
 `intake` — classify, decompose, draft queue files and mirror issues;
 `launch` — hand the next items to the local swarm launcher; `status` — mirror
 local truth to Linear; `digest` — the daily report and Notion summary;
-`close-out` — the campaign retro. It is agent-neutral: the deployed text
+`close-out` — the campaign retro, gated on the trace: every hole the
+plan-to-PR matrix leaves is a named v2 backlog entry or an explicit waiver in
+the digest, or the campaign stays open. It is agent-neutral: the deployed text
 never names this plugin, so it reads the same wherever the connectors exist.
 
 ## Out of scope (v1)

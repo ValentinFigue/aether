@@ -17,6 +17,11 @@
 # twice, both after the session ends cleanly: the push and the PR. The session
 # itself can never push — its agent profile denies `git push` and `gh pr` at
 # the tool layer, and the launcher never runs it with approval bypassed.
+#
+# Trust is per item, read from the queue file's `trust:` header: `full` (the
+# default) launches the unattended swarm-worker profile headless; `manual`
+# launches the asking swarm-gated profile attached to the terminal, and is
+# refused outright when there is no TTY to answer its prompts.
 set -u
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -246,29 +251,14 @@ _worktree_path() { # a sibling of the repo: <repo>-<slug>
   printf '%s/%s-%s' "$(cd "$(_root)/.." && pwd)" "$(basename "$(_root)")" "$1"
 }
 
-# The session policy, embedded here as its single source — the engine installs
-# only declared assets, so a sibling file would not reach an installed CLI.
-# `murmuration profile` prints it for review. Profile lists REPLACE the
-# machine's global ones, so this redeclares every refusal minus git commit.
-_profile() {
+# The session policies, embedded here as their single source — the engine
+# installs only declared assets, so a sibling file would not reach an
+# installed CLI. `murmuration profile` prints both for review. The two trust
+# modes share one denylist (the wall) and differ in exactly one line: the
+# bash permission. Profile lists REPLACE the machine's global ones, so the
+# denylist redeclares every global refusal minus git commit.
+_profile_denylist() { # the refusals both modes share — the wall itself
   cat <<'EOF'
-# swarm-worker — the headless session's entire policy.
-#
-# Installed by `murmuration next` into ~/.vibe/agents/swarm-worker.toml, only
-# when absent — a profile the user edited wins, and the launcher refuses to
-# overwrite it. The two load-bearing lines:
-#   permission = "always"  — nothing prompts, so the session runs unattended.
-#   no bypass               — under the normal gate the per-call resolver stays
-#                             active, which is what enforces the denylist. A
-#                             full approval bypass retires that resolver and
-#                             would silently strip the push refusal; the
-#                             launcher therefore never passes one.
-display_name = "Swarm Worker"
-description = "Headless swarm session: full repo access, commits yes, pushes and PRs no"
-safety = "destructive"
-
-[tools.bash]
-permission = "always"
 denylist = [
     # The wrapper owns these, never the session — prefix matching covers every
     # ref and flag:
@@ -297,25 +287,98 @@ denylist = [
     "tmux",
     "uv run node",
 ]
+EOF
+}
+
+_profile_worker() { # trust: full — unattended, byte-stable: an install that
+                    # drifted from this text would refuse every relaunch
+  cat <<'EOF'
+# swarm-worker — the headless session's entire policy.
+#
+# Installed by `murmuration next` into ~/.vibe/agents/swarm-worker.toml, only
+# when absent — a profile the user edited wins, and the launcher refuses to
+# overwrite it. The two load-bearing lines:
+#   permission = "always"  — nothing prompts, so the session runs unattended.
+#   no bypass               — under the normal gate the per-call resolver stays
+#                             active, which is what enforces the denylist. A
+#                             full approval bypass retires that resolver and
+#                             would silently strip the push refusal; the
+#                             launcher therefore never passes one.
+display_name = "Swarm Worker"
+description = "Headless swarm session: full repo access, commits yes, pushes and PRs no"
+safety = "destructive"
+
+[tools.bash]
+permission = "always"
+EOF
+  _profile_denylist
+  cat <<'EOF'
 # Empty on purpose: the session runs real builds and test suites (uv, pnpm,
 # cargo), and a prompt no one answers is a hang.
 sensitive_patterns = []
 EOF
 }
 
-_install_profile() {
-  local agdir="$HOME/.vibe/agents"
+_profile_gated() { # trust: manual — the same wall, a human at the terminal
+  cat <<'EOF'
+# swarm-gated — the manual-trust session's entire policy.
+#
+# Installed by `murmuration next` into ~/.vibe/agents/swarm-gated.toml, only
+# when absent — a profile the user edited wins, and the launcher refuses to
+# overwrite it (same rule as swarm-worker). The two load-bearing lines:
+#   permission = "ask"    — risky Bash prompts the terminal, and the human
+#                           running the launcher answers them live.
+#   no bypass              — under the normal gate the per-call resolver stays
+#                            active, which is what enforces the denylist. A
+#                            full approval bypass retires that resolver and
+#                            would silently strip the push refusal; the
+#                            launcher therefore never passes one. Answering
+#                            "always allow" at one prompt degrades this item
+#                            to full trust silently — manual guards the
+#                            unexpected, not the approved.
+display_name = "Swarm Gated"
+description = "Manual-trust swarm session: commits yes, pushes and PRs no, risky operations asked"
+safety = "destructive"
+
+[tools.bash]
+permission = "ask"
+EOF
+  _profile_denylist
+  cat <<'EOF'
+# Empty on purpose: the human gate is permission = "ask" plus the denylist —
+# pattern prompts would only duplicate what the terminal already answers.
+sensitive_patterns = []
+EOF
+}
+
+_profile() { # <worker|gated> — the mode's full TOML
+  case "$1" in
+    worker) _profile_worker ;;
+    gated) _profile_gated ;;
+    *) return 1 ;;
+  esac
+}
+
+_cmd_profile() { # both policies, for review: full trust first, manual second
+  printf '── swarm-worker — trust: full ──\n'
+  _profile worker
+  printf '\n── swarm-gated — trust: manual ──\n'
+  _profile gated
+}
+
+_install_profile() { # <worker|gated> — installs only when absent; a user edit wins
+  local name="swarm-$1" agdir="$HOME/.vibe/agents"
   mkdir -p "$agdir"
-  if [ -f "$agdir/swarm-worker.toml" ]; then
-    if _profile | cmp -s - "$agdir/swarm-worker.toml"; then
+  if [ -f "$agdir/$name.toml" ]; then
+    if _profile "$1" | cmp -s - "$agdir/$name.toml"; then
       return 0
     fi
     printf 'refusing: %s exists and differs from the profile this launcher installs — a user edit wins; delete or reconcile it first\n' \
-      "$agdir/swarm-worker.toml"
+      "$agdir/$name.toml"
     return 1
   fi
-  _profile > "$agdir/swarm-worker.toml"
-  printf 'installed %s\n' "$agdir/swarm-worker.toml"
+  _profile "$1" > "$agdir/$name.toml"
+  printf 'installed %s\n' "$agdir/$name.toml"
 }
 
 # The budget is the wrapper's guarantee, not the session CLI's promise:
@@ -325,6 +388,41 @@ _install_profile() {
 # makes it a group leader), so TERM at the budget and KILL after the grace
 # period reach the whole tree, orphaned children included — which a
 # parent-walk cannot do once the leader is reaped.
+
+_watchdog() { # <slug> <sess_pid> <rund> <started> <budget> <attached>
+  # The budget backstop, shared by both launch shapes: `wait` blocks on the
+  # session alone, and this loop dies with its interval as soon as the
+  # session is reaped. Headless (set -m made the session a group leader) the
+  # signal goes to the whole group; attached, the session shares the
+  # launcher's process group — the signal would kill the launcher and the
+  # terminal's foreground job with it — so it goes to the PID alone.
+  local slug="$1" sess_pid="$2" rund="$3" started="$4" budget="$5" attached="$6"
+  local limit=$((budget * 60)) stage=0 over sig
+  while kill -0 "$sess_pid" 2>/dev/null; do
+    over=$(( $(date +%s) - started - limit ))
+    # The note is written before the signal: the launcher's `wait` returns
+    # the instant the session dies, and the note must already be on disk by
+    # then — a note written after the kill races the launcher's own
+    # teardown. If the signal finds nothing to kill, the session died on its
+    # own and the note is a lie: remove it.
+    sig=""
+    if [ "$over" -ge 300 ] && [ "$stage" -lt 2 ]; then
+      stage=2; sig=KILL
+      printf 'budget watchdog: the session outlived its budget by %ss — killed\n' "$over" > "$rund/watchdog.txt"
+    elif [ "$over" -ge 0 ] && [ "$stage" -lt 1 ]; then
+      stage=1; sig=TERM
+      printf 'budget watchdog: the session outlived its budget — terminated\n' > "$rund/watchdog.txt"
+    fi
+    if [ -n "$sig" ]; then
+      if [ "$attached" -eq 1 ]; then
+        kill -s "$sig" "$sess_pid" 2>/dev/null || rm -f "$rund/watchdog.txt"
+      else
+        kill -s "$sig" -- "-$sess_pid" 2>/dev/null || rm -f "$rund/watchdog.txt"
+      fi
+    fi
+    sleep 30
+  done
+}
 
 # The exit contract — owned by the wrapper, not the session. Runs in the
 # launcher's subshell after the session exits:
@@ -552,6 +650,28 @@ _launch() { # <slug> <session_cmd> <dry_run>
   case "$budget" in *[!0-9]*) _die "budget_minutes is not a whole number: $budget" ;; esac
   case "$price" in *[!0-9.]*) _die "price is not a number: $price" ;; esac
 
+  # Trust is per item, read from the queue file — full is the default when the
+  # line is absent, and anything else is a typo in a plan file: a misspelled
+  # mode would silently launch an approval-needing item unattended (or the
+  # reverse), so it dies like the other malformed headers.
+  local trust
+  trust="$(_qheader "$slug" trust)"
+  [ -n "$trust" ] || trust=full
+  case "$trust" in
+    full|manual) ;;
+    *) _die "trust is not full or manual: $trust" ;;
+  esac
+  # A manual item's session prompts the terminal for its risky operations:
+  # launched from a context with no TTY (CI, an agent's tool call), its first
+  # prompt would hang unanswered until the budget parked the item — a refusal
+  # before anything is created is cheaper than that. Dry-run plans, it does
+  # not launch, so it is exempt.
+  if [ "$trust" = manual ] && [ "$dry_run" -eq 0 ] && ! [ -t 0 ]; then
+    printf "refusing: %s runs in manual trust — its session asks a human at the terminal, and there is no TTY here (headless, CI). Run 'murmuration next --slug=%s' from an interactive terminal\n" \
+      "$slug" "$slug"
+    return 0
+  fi
+
   local branch worktree
   branch="$(_cfg branch_prefix swarm/)$slug"
   worktree="$(_worktree_path "$slug")"
@@ -601,8 +721,8 @@ _launch() { # <slug> <session_cmd> <dry_run>
   fi
 
   if [ "$dry_run" -eq 1 ]; then
-    printf 'would launch %s\n  branch:    %s\n  worktree:  %s\n  budget:    %sm\n  price:     $%s\n  verify:    %s\n  session:   %s\n' \
-      "$slug" "$branch" "$worktree" "$budget" "$price" "${verify:-(none)}" "$session_cmd"
+    printf 'would launch %s\n  branch:    %s\n  worktree:  %s\n  budget:    %sm\n  price:     $%s\n  trust:     %s\n  verify:    %s\n  session:   %s\n' \
+      "$slug" "$branch" "$worktree" "$budget" "$price" "$trust" "${verify:-(none)}" "$session_cmd"
     [ -n "$(_qheader "$slug" depends)" ] \
       && printf '  deps:      %s\n' "$(_qheader "$slug" depends)"
     return 0
@@ -638,7 +758,11 @@ _launch() { # <slug> <session_cmd> <dry_run>
     git -C "$worktree" reset -q --soft HEAD~1
   fi
 
-  _install_profile || { git worktree remove "$worktree" 2>/dev/null || true; return 0; }
+  # The profile matches the item's trust mode; installed only when absent,
+  # and a differing file of either name is a user edit that wins.
+  local profile=worker agent=swarm-worker
+  [ "$trust" = manual ] && { profile=gated; agent=swarm-gated; }
+  _install_profile "$profile" || { git worktree remove "$worktree" 2>/dev/null || true; return 0; }
 
   local rund; rund="$rdir/$slug"
   mkdir -p "$rund"
@@ -651,6 +775,9 @@ If you stop before done, append a section "## Where this stands" to PR_BODY.md w
 Do not commit PLAN.md or PR_BODY.md: they are the launcher's handoff, git-excluded for you, and two branches that each carry a PR_BODY.md collide at merge — the PR body lives on GitHub.
 Your generation token is the first line of $(_sdir)/$slug.gen — read it now, and again before every commit and every few minutes of work. If it no longer matches what you first read, a newer session has replaced you: stop immediately, write nothing more, and exit 0.
 EOF
+  if [ "$trust" = manual ]; then
+    printf 'This item runs in manual trust: a human approves your riskier operations at the terminal as they happen — migrations, deletions, config/auth/secrets changes, anything whose acceptance is ambiguous. State what you are about to do before each one.\n' >> "$rund/handoff.md"
+  fi
 
   # The session's two handoff files must never land on the branch: two
   # items that each commit their own PR_BODY.md collide add/add at merge,
@@ -667,26 +794,70 @@ EOF
   # The wrapper subshell owns the state file end to end — writing `running`
   # from the parent after the fork would race a session that finishes fast
   # (tests do) and resurrect a finished item as running. The PID it records
-  # must be the subshell's own: in bash, $$ inside a ( … ) is still the
-  # parent's PID, and the parent exits right after printing `launched`, so
-  # recording it made every running item read STALE. $BASHPID is not an
-  # option either — macOS ships bash 3.2, where it does not exist (and with
-  # `set -u` the subshell dies on it). The parent instead hands the fork's
-  # $! over through the runs dir, and the subshell polls for it: the write
-  # is ordered, not raced.
-  local pidfile="$rund/wrapper-pid"
+  # must be alive for exactly as long as the subshell runs, or every running
+  # item reads STALE: in bash, $$ inside a ( … ) is still the parent's PID,
+  # and $BASHPID does not exist on macOS's bash 3.2 (with `set -u` the
+  # subshell dies on it). Headless, the parent exits right after printing
+  # `launched` — so $$ would be dead — and it instead hands the fork's $!
+  # over through the runs dir, which the subshell polls for: the write is
+  # ordered, not raced. Attached, the parent blocks in `wait` for the whole
+  # session, so $$ is the right PID.
+  local pidfile="$rund/wrapper-pid" attached=0
+  [ "$trust" = manual ] && attached=1
+  if [ "$attached" -eq 1 ]; then
+    # Manual trust runs attached: the session's prompts land on this terminal
+    # and are answered live, so `next` blocks until the exit contract is
+    # done — give it a terminal that outlives it. The two clock commands are
+    # this mode's steering wheel, and only the user knows when an approval
+    # is pending: teach them here, at the moment they matter. V1 is
+    # explicit — the wrapper does not detect prompts, it names the commands.
+    printf 'launching %s — manual trust: approve its risky operations here as they are asked\n' "$slug"
+    printf "  stepping away: murmuration wait %s suspends the budget clock; murmuration resume %s runs it again\n" "$slug" "$slug"
+    printf '  answering "always allow" at a prompt degrades the item to full trust — manual guards the unexpected, not the approved\n'
+    printf '  branch:    %s\n  worktree:  %s\n  budget:    %sm  price: $%s\n' \
+      "$branch" "$worktree" "$budget" "$price"
+  fi
   (
     mkdir -p "$sdir"
     local i self=""
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-      [ -f "$pidfile" ] && { self="$(cat "$pidfile")"; break; }
-      sleep 0.1
-    done
+    if [ "$attached" -eq 1 ]; then
+      self="$$"
+    else
+      for i in 1 2 3 4 5 6 7 8 9 10; do
+        [ -f "$pidfile" ] && { self="$(cat "$pidfile")"; break; }
+        sleep 0.1
+      done
+    fi
     # Mint the token before the running state: a reader that waits on
     # state=running may then assume the token exists — the handoff tells the
     # session to read it, so no item may be observable as running without one.
     _gen_write "$slug"
     printf 'running|%s|%s|%s|%s|%s\n' "$branch" "$worktree" "$self" "$started" "$budget" > "$sdir/$slug"
+    if [ "$attached" -eq 1 ]; then
+      # No set -m here: a manual session in a process group of its own would
+      # read this terminal as a background job and die on its first prompt
+      # (SIGTTIN). It shares the launcher's process group instead, which
+      # holds the terminal's foreground slot, and the watchdog signals the
+      # PID alone (see _watchdog). Output streams to this terminal — the
+      # human is watching it live; the run dir still receives export.json
+      # through --output-dir, but no session log.
+      GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile \
+        GIT_CONFIG_VALUE_0="$rund/exclude" \
+      "$session_cmd" --workdir "$worktree" --trust \
+        --prompt-file "$rund/handoff.md" \
+        --agent "$agent" \
+        --time-limit $((budget * 60)) \
+        --max-price "$price" \
+        --output-dir "$rund/" \
+        --output streaming &
+      local sess_pid=$!
+      _watchdog "$slug" "$sess_pid" "$rund" "$started" "$budget" 1 &
+      local wd_pid=$!
+      wait "$sess_pid"
+      printf '%s\n' "$?" > "$rund/session-rc"
+      kill "$wd_pid" 2>/dev/null
+      wait "$wd_pid" 2>/dev/null
+    else
     # The session runs as its own process group — set -m makes the
     # background job a group leader (pgid = pid), so the whole tree,
     # orphaned children included, dies with one signal, at the budget and
@@ -701,7 +872,7 @@ EOF
       GIT_CONFIG_VALUE_0="$rund/exclude" \
     "$session_cmd" --workdir "$worktree" --trust \
       --prompt-file "$rund/handoff.md" \
-      --agent swarm-worker \
+      --agent "$agent" \
       --time-limit $((budget * 60)) \
       --max-price "$price" \
       --output-dir "$rund/" \
@@ -711,33 +882,14 @@ EOF
     # The watchdog babysits in its own background job: `wait` blocks on the
     # session alone, so a fast session never waits on a sleep, and the
     # watchdog dies (with its interval) as soon as the session is reaped.
-    (
-      local limit=$((budget * 60)) stage=0 over
-      while kill -0 "$sess_pid" 2>/dev/null; do
-        over=$(( $(date +%s) - started - limit ))
-        # The note is written before the signal: the launcher's `wait`
-        # returns the instant the session dies, and the note must already
-        # be on disk by then — a note written after the kill races the
-        # launcher's own teardown. If the signal finds nothing to kill,
-        # the session died on its own and the note is a lie: remove it.
-        if [ "$over" -ge 300 ] && [ "$stage" -lt 2 ]; then
-          stage=2
-          printf 'budget watchdog: the session outlived its budget by %ss — killed\n' "$over" > "$rund/watchdog.txt"
-          kill -s KILL -- "-$sess_pid" 2>/dev/null || rm -f "$rund/watchdog.txt"
-        elif [ "$over" -ge 0 ] && [ "$stage" -lt 1 ]; then
-          stage=1
-          printf 'budget watchdog: the session outlived its budget — terminated\n' > "$rund/watchdog.txt"
-          kill -s TERM -- "-$sess_pid" 2>/dev/null || rm -f "$rund/watchdog.txt"
-        fi
-        sleep 30
-      done
-    ) &
+    _watchdog "$slug" "$sess_pid" "$rund" "$started" "$budget" 0 &
     local wd_pid=$!
     wait "$sess_pid"
     printf '%s\n' "$?" > "$rund/session-rc"
     kill "$wd_pid" 2>/dev/null
     wait "$wd_pid" 2>/dev/null
     ) 2>/dev/null
+    fi
     rc="$(cat "$rund/session-rc" 2>/dev/null)"
     # A vanished rc means this wrapper's own inner subshell was killed —
     # the session cannot be said to have finished.
@@ -752,9 +904,17 @@ EOF
     fi
     _post_session "$slug" "$branch" "$worktree" "$rund" "$verify" "$rc" "$started" "$budget" "$watchdog_note"
   ) &
-  printf '%s\n' "$!" > "$pidfile"
-  printf 'launched %s\n  branch:    %s\n  worktree:  %s\n  budget:    %sm  price: $%s\n  status:    murmuration status\n' \
-    "$slug" "$branch" "$worktree" "$budget" "$price"
+  local wrap_pid="$!"
+  if [ "$attached" -eq 1 ]; then
+    # Attached: the terminal stays hostage to the session until the exit
+    # contract is done; `status` is the summary of what happened.
+    wait "$wrap_pid"
+    printf '%s ended — murmuration status reports the item\n' "$slug"
+  else
+    printf '%s\n' "$wrap_pid" > "$pidfile"
+    printf 'launched %s\n  branch:    %s\n  worktree:  %s\n  budget:    %sm  price: $%s\n  status:    murmuration status\n' \
+      "$slug" "$branch" "$worktree" "$budget" "$price"
+  fi
 }
 
 # ── retry ────────────────────────────────────────────────────────────────────
@@ -853,7 +1013,7 @@ Usage:
   murmuration retry <slug> [--session-command=<cmd>]
                                          relaunch a quarantined item
   murmuration prune [--dry-run]           remove worktrees of done items
-  murmuration profile                    print the swarm-worker session policy
+  murmuration profile                    print both session policies (full and manual trust)
 
 status and prune are local-only; next and retry push and open a PR, and only
 after the session finished cleanly and its verify command passed. profile
@@ -880,7 +1040,7 @@ main() {
     next) shift; _cmd_next "$@" ;;
     retry) shift; _cmd_retry "$@" ;;
     prune) shift; _cmd_prune "$@" ;;
-    profile) _profile ;;
+    profile) _cmd_profile ;;
     help|-h|--help) _usage ;;
     *) _usage; _die "unknown subcommand: $1" ;;
   esac

@@ -123,15 +123,18 @@ relaunches the item — refusing first if the branch has commits (work a human
 has not reviewed is not an item to rerun) or the worktree is still standing
 (the parking note says why it was kept).
 
-## The session policy — `swarm-worker`
+## The session policies — `swarm-worker`, `swarm-gated`
 
-`next` installs the swarm-worker profile into `~/.vibe/agents/
-swarm-worker.toml` on first use and **refuses to overwrite** one that is
-already there and differs — a user's edit wins. The profile is the session's
-entire policy: `permission = "always"` under the normal gate, so nothing
-prompts headless and the denylist stays enforced. It redeclares the machine's
-global refusals minus `git commit` — the session commits, but never pushes
-and never opens PRs. `murmuration profile` prints it; the CLI embeds it as
+`next` installs the profile matching the item's trust mode into
+`~/.vibe/agents/` on first use — `swarm-worker.toml` for `full`,
+`swarm-gated.toml` for `manual` — and **refuses to overwrite** a file that is
+already there and differs: a user's edit wins, under either name. The two
+profiles share one denylist — the wall — and differ in exactly one line:
+worker runs `permission = "always"`, so nothing prompts headless; gated runs
+`permission = "ask"`, so the session's risky Bash operations prompt the
+terminal it was launched from. Neither ever runs with a full approval
+bypass: a bypass retires the per-call resolver that enforces the denylist,
+in either mode. `murmuration profile` prints both; the CLI embeds them as
 its single source, because the install engine ships only declared assets.
 
 ## The launcher
@@ -145,6 +148,18 @@ vibe --workdir "<worktree>" --trust \
   --output-dir ".aether/swarm/runs/<slug>/" \
   --output streaming
 ```
+
+`--agent` is the profile the item's trust picks: `swarm-worker` for `full`,
+`swarm-gated` for `manual`. A `full` item launches headless in the
+background, as above. A `manual` item launches attached: `next` blocks, the
+session's prompts and output stream to the terminal that ran it, its
+approvals are answered live — and the launch is refused outright when there
+is no TTY (CI, an agent's tool call), because a prompt nobody can answer
+would park the item on its budget for nothing. The budget watchdog still
+covers an attached session; it signals the session's PID alone, since the
+attached session shares the launcher's process group and a group signal
+would take the launcher with it. The session log is the headless mode's
+capture — an attached session streams to the terminal instead.
 
 The wrapper pays the known one-time costs before the clock starts: the worktree
 (a sibling of the repo, `<repo>-<slug>`), the copied plan file as `PLAN.md`,
@@ -186,7 +201,7 @@ never probed: this contract is its guarantee.
 ```bash
 <session_command> --workdir <worktree> --trust \
   --prompt-file runs/<slug>/handoff.md \
-  --agent swarm-worker \
+  --agent <swarm-worker|swarm-gated — the item's trust picks> \
   --time-limit <budget_minutes × 60> \
   --max-price <price> \
   --output-dir runs/<slug>/ \
@@ -197,9 +212,10 @@ never probed: this contract is its guarantee.
   its own time or price limit; anything else — the item is quarantined with
   the status. Only after rc `0` is `export.json` read: an
   `{"outcome": "finished"}` that is absent or different quarantines the item.
-- **Streams**: stdout and stderr are captured to `runs/<slug>/log.txt`; the
-  parking note carries its last 10 lines, so end with the diagnosis, not the
-  noise.
+- **Streams**: headless (`trust: full`) stdout and stderr are captured to
+  `runs/<slug>/log.txt`; attached (`trust: manual`) they stream to the
+  launching terminal — the parking note's log tail belongs to the headless
+  shape. End with the diagnosis, not the noise, either way.
 - **Handoff files**: the environment carries a git exclude for `PLAN.md` and
   `PR_BODY.md` (`core.excludesFile` via `GIT_CONFIG_*`, passed to your
   process — adapters must hand the environment through). They never land on

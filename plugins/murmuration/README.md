@@ -45,6 +45,12 @@ mirror: <Linear URL>         # filled once the mirror issue exists
 <plan body: goal, context, acceptance, out of scope, source links>
 ```
 
+The `verify:` line is copied mechanically from the plan slice the item
+implements — plan to queue without re-derivation, so the queue file is the
+single record of the slice's proof. A slice with no nameable verify is either
+a `manual` trust item or an intake reject; the strictness and the trust
+classification meet at this field.
+
 ## Trust modes
 
 Each item runs in one of two trust modes, read from its queue file's `trust:`

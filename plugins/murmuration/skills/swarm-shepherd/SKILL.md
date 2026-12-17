@@ -120,6 +120,12 @@ mirror: <Linear issue URL, filled once approved>
 <plan body: goal, context, acceptance, out of scope, source links>
 ```
 
+The `verify:` line is copied mechanically from the plan slice the item
+implements — plan to queue without re-derivation, so the queue file is the
+single record of the slice's proof. A slice with no nameable verify is either
+a `manual` trust item or an intake reject; the strictness and the trust
+classification meet at this field.
+
 The file must be self-sufficient — a coding agent with no chat context can
 run it. The slug order is the launch order (alphabetical) among items whose
 dependencies are done; name items so the order is the priority, and put the
